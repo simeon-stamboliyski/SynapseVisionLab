@@ -27,8 +27,6 @@ Batch processing - Load multiple files at once
 
 Recent files list - Quick access to recently opened files
 
-File info panel - Display metadata (sampling rate, recording duration, number of events, etc.)
-
 Export to multiple formats - MAT, EDF+, BrainVision, etc.
 
 2. Event/Marker Support
