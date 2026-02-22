@@ -1,7 +1,16 @@
 when you want to compile the application into a mac app use this in the terminal:
 
+mkdir build && cd build
 cmake .. -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt@5
 make && /opt/homebrew/opt/qt@5/bin/macdeployqt SynapseVisionLab.app && codesign --force --deep --sign - SynapseVisionLab.app
+
+---------------------------------------------------------------------------------
+
+when you want to compile the application into a windows exe use this in the terminal:
+
+mkdir build-windows && cd build-windows
+cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-windows-x86_64.cmake
+make
 
 ---------------------------------------------------------------------------------
 

@@ -1,13 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
 project(SynapseVisionLab)
 
-# Force Qt 5 paths
-set(CMAKE_PREFIX_PATH "/opt/homebrew/opt/qt@5" ${CMAKE_PREFIX_PATH})
-include_directories(BEFORE "/opt/homebrew/opt/qt@5/include")
-link_directories(BEFORE "/opt/homebrew/opt/qt@5/lib")
-
-# Hide Qt 6 (if any remains)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -idirafter /opt/homebrew/include")
+# macOS-specific setup (only on Apple)
+if(APPLE)
+    # Force Qt 5 paths
+    set(CMAKE_PREFIX_PATH "/opt/homebrew/opt/qt@5" ${CMAKE_PREFIX_PATH})
+    include_directories(BEFORE "/opt/homebrew/opt/qt@5/include")
+    link_directories(BEFORE "/opt/homebrew/opt/qt@5/lib")
+    
+    # Hide Qt 6
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -idirafter /opt/homebrew/include")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_AUTOMOC ON)
@@ -26,6 +29,13 @@ add_executable(SynapseVisionLab
     src/NotchPreviewDialog/NotchPreviewDialog.cpp 
 )
 
+# Force moc to use macOS version
+set_target_properties(SynapseVisionLab PROPERTIES
+    AUTOMOC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/moc"
+    AUTOUIC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/uic"
+    AUTORCC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/rcc"
+)
+
 target_include_directories(SynapseVisionLab PRIVATE 
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -35,29 +45,50 @@ target_include_directories(SynapseVisionLab PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FileHandlers
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Utils
     ${CMAKE_CURRENT_SOURCE_DIR}/src/NotchPreviewDialog
-    "/opt/homebrew/include"
 )
 
-find_path(IIR1_INCLUDE_DIR
-    NAMES iir/Butterworth.h
-    PATHS /opt/homebrew/include /usr/local/include
-)
+# Add platform-specific include directories
+if(APPLE)
+    target_include_directories(SynapseVisionLab PRIVATE "/opt/homebrew/include")
+endif()
+if(WIN32 OR MINGW)
+    target_include_directories(SynapseVisionLab PRIVATE ${FFTW_INCLUDE_DIR})
+endif()
 
-find_library(IIR1_LIBRARY
-    NAMES iir iir1
-    PATHS /opt/homebrew/lib /usr/local/lib
-)
+# IIR1 - platform specific handling
+if(APPLE)
+    find_path(IIR1_INCLUDE_DIR
+        NAMES iir/Butterworth.h
+        PATHS /opt/homebrew/include /usr/local/include
+    )
+    find_library(IIR1_LIBRARY
+        NAMES iir iir1
+        PATHS /opt/homebrew/lib /usr/local/lib
+    )
+elseif(WIN32 OR MINGW)
+    # For Windows cross-compilation, use vcpkg
+    find_path(IIR1_INCLUDE_DIR
+        NAMES iir/Butterworth.h
+        PATHS ${IIR1_INCLUDE_DIR}
+              /Users/simeonstamboliyski/dev/vcpkg/installed/x64-mingw-dynamic/include
+    )
+    find_library(IIR1_LIBRARY
+        NAMES iir iir1
+        PATHS /Users/simeonstamboliyski/dev/vcpkg/installed/x64-mingw-dynamic/lib
+    )
+endif()
 
-if(IIR1_INCLUDE_DIR AND IIR1_LIBRARY)
-    message(STATUS "Found IIR1: ${IIR1_INCLUDE_DIR}")
-    message(STATUS "IIR1 library: ${IIR1_LIBRARY}")
+if(IIR1_INCLUDE_DIR)
+    message(STATUS "Found IIR1 headers: ${IIR1_INCLUDE_DIR}")
     target_include_directories(SynapseVisionLab PRIVATE ${IIR1_INCLUDE_DIR})
-    target_link_libraries(SynapseVisionLab ${IIR1_LIBRARY})
+    if(IIR1_LIBRARY)
+        target_link_libraries(SynapseVisionLab ${IIR1_LIBRARY})
+    endif()
 else()
     message(WARNING "IIR1 not found - bandpass filter will be disabled")
 endif()
 
-# Find Eigen3 (after target is created)
+# Find Eigen3
 find_package(Eigen3 REQUIRED)
 
 # Link everything
@@ -67,8 +98,15 @@ target_link_libraries(SynapseVisionLab
     Qt5::PrintSupport
     Eigen3::Eigen
     ${IIR1_LIBRARY}
-    "/opt/homebrew/lib/libfftw3.dylib"
 )
+
+# Platform-specific libraries
+if(APPLE)
+    target_link_libraries(SynapseVisionLab "/opt/homebrew/lib/libfftw3.dylib")
+endif()
+if(WIN32 OR MINGW)
+    target_link_libraries(SynapseVisionLab ${FFTW_LIBRARY})
+endif()
 
 if(APPLE)
     set_target_properties(SynapseVisionLab PROPERTIES
