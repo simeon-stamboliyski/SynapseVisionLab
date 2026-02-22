@@ -135,10 +135,6 @@ void MainWindow::createActions() {
     m_actStatistics->setStatusTip("Show channel statistics");
     connect(m_actStatistics, &QAction::triggered, this, &MainWindow::onShowStatistics);
 
-    m_actAbout = new QAction("&About", this);
-    m_actAbout->setStatusTip("About EEG Data Processor");
-    connect(m_actAbout, &QAction::triggered, this, &MainWindow::onShowAbout);
-
     m_actShowChannels = new QAction("Channels Panel", this);
     m_actShowChannels->setMenuRole(QAction::NoRole);
     m_actShowChannels->setCheckable(true);
@@ -201,10 +197,6 @@ void MainWindow::createMenus() {
     // Tools menu
     QMenu *toolsMenu = menuBar()->addMenu("&Tools");
     toolsMenu->addAction(m_actStatistics);
-    
-    // Help menu
-    QMenu *helpMenu = menuBar()->addMenu("&Help");
-    helpMenu->addAction(m_actAbout);
 }
 
 void MainWindow::createToolBars() {
@@ -302,7 +294,7 @@ void MainWindow::createDockWidgets() {
     QFormLayout *filterLayout = new QFormLayout(filterGroup);
     
     m_filterTypeCombo = new QComboBox();
-    m_filterTypeCombo->addItems({"Bandpass", "Highpass", "Lowpass", "Notch"});
+    m_filterTypeCombo->addItems({"Bandpass"});
     
     m_lowCutSpin = new QDoubleSpinBox();
     m_lowCutSpin->setRange(0.1, 100.0);
