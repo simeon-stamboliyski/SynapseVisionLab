@@ -12,6 +12,15 @@ if(APPLE)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -idirafter /opt/homebrew/include")
 endif()
 
+# Windows-specific setup
+# Windows-specific setup
+if(WIN32)
+    list(APPEND CMAKE_PREFIX_PATH
+        "C:/Qt/5.15.2/mingw81_64"
+        "C:/vcpkg/installed/x64-mingw-static"
+    )
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
@@ -30,11 +39,11 @@ add_executable(SynapseVisionLab
 )
 
 # Force moc to use macOS version
-set_target_properties(SynapseVisionLab PROPERTIES
-    AUTOMOC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/moc"
-    AUTOUIC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/uic"
-    AUTORCC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/rcc"
-)
+# set_target_properties(SynapseVisionLab PROPERTIES
+#     AUTOMOC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/moc"
+#     AUTOUIC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/uic"
+#     AUTORCC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/rcc"
+# )
 
 target_include_directories(SynapseVisionLab PRIVATE 
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -51,9 +60,6 @@ target_include_directories(SynapseVisionLab PRIVATE
 if(APPLE)
     target_include_directories(SynapseVisionLab PRIVATE "/opt/homebrew/include")
 endif()
-if(WIN32 OR MINGW)
-    target_include_directories(SynapseVisionLab PRIVATE ${FFTW_INCLUDE_DIR})
-endif()
 
 # IIR1 - platform specific handling
 if(APPLE)
@@ -66,15 +72,14 @@ if(APPLE)
         PATHS /opt/homebrew/lib /usr/local/lib
     )
 elseif(WIN32 OR MINGW)
-    # For Windows cross-compilation, use vcpkg
+    # For Windows compilation, use vcpkg
     find_path(IIR1_INCLUDE_DIR
         NAMES iir/Butterworth.h
-        PATHS ${IIR1_INCLUDE_DIR}
-              /Users/simeonstamboliyski/dev/vcpkg/installed/x64-mingw-dynamic/include
+        PATHS C:/vcpkg/installed/x64-mingw-static/include
     )
     find_library(IIR1_LIBRARY
-        NAMES iir iir1
-        PATHS /Users/simeonstamboliyski/dev/vcpkg/installed/x64-mingw-dynamic/lib
+        NAMES iir_static libiir_static
+        PATHS C:/vcpkg/installed/x64-mingw-static/lib
     )
 endif()
 
@@ -90,6 +95,21 @@ endif()
 
 # Find Eigen3
 find_package(Eigen3 REQUIRED)
+# FFTW
+find_path(FFTW_INCLUDE_DIR
+    NAMES fftw3.h
+    PATHS C:/vcpkg/installed/x64-mingw-static/include
+)
+
+find_library(FFTW_LIBRARY
+    NAMES fftw3 libfftw3
+    PATHS C:/vcpkg/installed/x64-mingw-static/lib
+)
+
+message(STATUS "FFTW include dir: ${FFTW_INCLUDE_DIR}")
+message(STATUS "FFTW library: ${FFTW_LIBRARY}")
+
+target_include_directories(SynapseVisionLab PRIVATE ${FFTW_INCLUDE_DIR})
 
 # Link everything
 target_link_libraries(SynapseVisionLab
@@ -98,18 +118,5 @@ target_link_libraries(SynapseVisionLab
     Qt5::PrintSupport
     Eigen3::Eigen
     ${IIR1_LIBRARY}
+    ${FFTW_LIBRARY}
 )
-
-# Platform-specific libraries
-if(APPLE)
-    target_link_libraries(SynapseVisionLab "/opt/homebrew/lib/libfftw3.dylib")
-endif()
-if(WIN32 OR MINGW)
-    target_link_libraries(SynapseVisionLab ${FFTW_LIBRARY})
-endif()
-
-if(APPLE)
-    set_target_properties(SynapseVisionLab PROPERTIES
-        MACOSX_BUNDLE YES
-    )
-endif()
