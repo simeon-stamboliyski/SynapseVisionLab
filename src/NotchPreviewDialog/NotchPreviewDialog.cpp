@@ -1,4 +1,5 @@
 #include "NotchPreviewDialog.h"
+#include "UI/WorkbenchTheme.h"
 #include <QFileDialog>
 #include <QSplitter>
 #include <QGroupBox>
@@ -19,14 +20,17 @@ NotchPreviewDialog::NotchPreviewDialog(EEGData *originalData, EEGData *filteredD
     
     // Instructions
     QLabel *infoLabel = new QLabel(
-        QString("Preview of %1 Hz Notch Filter - Compare original vs filtered")
+        QString("Preview of %1 Hz notch filtering. Compare the original and filtered views before saving.")
         .arg(notchFreq)
     );
     infoLabel->setAlignment(Qt::AlignCenter);
+    infoLabel->setObjectName("analysisSubtitle");
+    infoLabel->setWordWrap(true);
     mainLayout->addWidget(infoLabel);
     
     // Splitter for side-by-side comparison
-    QSplitter *splitter = new QSplitter(Qt::Horizontal);
+    QSplitter *splitter = new QSplitter(Qt::Horizontal, this);
+    WorkbenchTheme::polishSplitter(splitter);
     
     // Original signal
     QGroupBox *originalBox = new QGroupBox("Original Signal");
@@ -45,6 +49,8 @@ NotchPreviewDialog::NotchPreviewDialog(EEGData *originalData, EEGData *filteredD
     m_filteredChart->selectAllChannels();
     filteredLayout->addWidget(m_filteredChart);
     splitter->addWidget(filteredBox);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 1);
     
     mainLayout->addWidget(splitter);
     
@@ -54,6 +60,9 @@ NotchPreviewDialog::NotchPreviewDialog(EEGData *originalData, EEGData *filteredD
     QPushButton *overwriteBtn = new QPushButton("Overwrite Current File");
     QPushButton *saveAsBtn = new QPushButton("Save As New File");
     QPushButton *cancelBtn = new QPushButton("Cancel");
+    overwriteBtn->setProperty("variant", "danger");
+    saveAsBtn->setProperty("variant", "secondary");
+    cancelBtn->setProperty("variant", "secondary");
     
     connect(overwriteBtn, &QPushButton::clicked, this, &NotchPreviewDialog::onOverwrite);
     connect(saveAsBtn, &QPushButton::clicked, this, &NotchPreviewDialog::onSaveAs);

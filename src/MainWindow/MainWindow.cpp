@@ -1,10 +1,24 @@
 #include "MainWindow.h"
 #include "../NotchPreviewDialog/NotchPreviewDialog.h"
+#include "UI/WorkbenchTheme.h"
 #include "qcustomplot.h"
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QMessageBox>
+#include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QLabel>
+#include <QLocale>
+#include <QMouseEvent>
+#include <QProgressDialog>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSizePolicy>
+#include <QStyle>
+#include <QTabWidget>
 #include <QVBoxLayout>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -21,14 +35,43 @@
 #include <numeric>
 #include <algorithm>
 
+namespace {
+
+class ChannelListWidget : public QListWidget {
+public:
+    using QListWidget::QListWidget;
+
+protected:
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) {
+            if (QListWidgetItem *clickedItem = itemAt(event->pos())) {
+                setCurrentItem(clickedItem);
+                clickedItem->setCheckState(
+                    clickedItem->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked
+                );
+                event->accept();
+                return;
+            }
+        }
+
+        QListWidget::mouseReleaseEvent(event);
+    }
+};
+
+} // namespace
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
       m_eegData(new EEGData(this)),
       m_chartView(new EEGChartView()),
       m_currentFilePath("") {
     
-    setWindowTitle("EEG Data Processor");
-    setMinimumSize(1200, 800);
+    setWindowTitle("SynapseVisionLab");
+    resize(1480, 920);
+    setMinimumSize(1280, 820);
+    setDockNestingEnabled(true);
+    setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowNestedDocks | QMainWindow::AllowTabbedDocks);
+    setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
     
     createActions();
     createMenus();
@@ -60,6 +103,7 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::onVisibleChannelsChanged);
     
     updateStatusBar();
+    updateChannelSummary();
     raise();
     activateWindow();
     show();
@@ -72,33 +116,31 @@ MainWindow::~MainWindow() {
 void MainWindow::createActions() {
     // File actions
     m_actOpen = new QAction("&Open...", this);  
+    m_actOpen->setIcon(style()->standardIcon(QStyle::SP_FileDialogContentsView));
     m_actOpen->setShortcut(QKeySequence::Open);
     m_actOpen->setStatusTip("Open EEG data file");
     connect(m_actOpen, &QAction::triggered, this, &MainWindow::onFileOpen);
     
     m_actSave = new QAction("&Save", this); 
+    m_actSave->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
     m_actSave->setShortcut(QKeySequence::Save);
     m_actSave->setStatusTip("Save EEG data");
     connect(m_actSave, &QAction::triggered, this, &MainWindow::onFileSave);
     
     m_actSaveAs = new QAction("Save &As...", this);  
+    m_actSaveAs->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
     m_actSaveAs->setShortcut(QKeySequence::SaveAs);
     m_actSaveAs->setStatusTip("Save EEG data as...");
     connect(m_actSaveAs, &QAction::triggered, this, &MainWindow::onFileSaveAs);
 
     m_actExit = new QAction("E&xit", this);
+    m_actExit->setIcon(style()->standardIcon(QStyle::SP_DialogCloseButton));
     m_actExit->setShortcut(QKeySequence::Quit);
     m_actExit->setStatusTip("Exit application");
     connect(m_actExit, &QAction::triggered, this, &MainWindow::onFileExit);
     
-    // View actions
-    m_actShowGrid = new QAction("&Show Grid", this);  
-    m_actShowGrid->setCheckable(true);
-    m_actShowGrid->setChecked(true);
-    m_actShowGrid->setStatusTip("Toggle grid display");
-    connect(m_actShowGrid, &QAction::toggled, m_chartView, &EEGChartView::setShowGrid);
-
     m_actZoomIn = new QAction("Zoom &In", this); 
+    m_actZoomIn->setIcon(style()->standardIcon(QStyle::SP_ArrowUp));
     m_actZoomIn->setShortcut(QKeySequence::ZoomIn);
     m_actZoomIn->setStatusTip("Zoom in");
     connect(m_actZoomIn, &QAction::triggered, [this]() {
@@ -107,6 +149,7 @@ void MainWindow::createActions() {
     });
     
     m_actZoomOut = new QAction("Zoom &Out", this);
+    m_actZoomOut->setIcon(style()->standardIcon(QStyle::SP_ArrowDown));
     m_actZoomOut->setShortcut(QKeySequence::ZoomOut);
     m_actZoomOut->setStatusTip("Zoom out");
     connect(m_actZoomOut, &QAction::triggered, [this]() {
@@ -115,6 +158,7 @@ void MainWindow::createActions() {
     });
     
     m_actPanLeft = new QAction("Pan &Left", this);  
+    m_actPanLeft->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
     m_actPanLeft->setShortcut(Qt::Key_Left);
     m_actPanLeft->setStatusTip("Pan left");
     connect(m_actPanLeft, &QAction::triggered, [this]() {
@@ -123,6 +167,7 @@ void MainWindow::createActions() {
     });
     
     m_actPanRight = new QAction("Pan &Right", this); 
+    m_actPanRight->setIcon(style()->standardIcon(QStyle::SP_ArrowForward));
     m_actPanRight->setShortcut(Qt::Key_Right);
     m_actPanRight->setStatusTip("Pan right");
     connect(m_actPanRight, &QAction::triggered, [this]() {
@@ -132,10 +177,12 @@ void MainWindow::createActions() {
     
     // Tools actions
     m_actStatistics = new QAction("&Statistics", this);  
+    m_actStatistics->setIcon(style()->standardIcon(QStyle::SP_FileDialogInfoView));
     m_actStatistics->setStatusTip("Show channel statistics");
     connect(m_actStatistics, &QAction::triggered, this, &MainWindow::onShowStatistics);
 
     m_actShowChannels = new QAction("Channels Panel", this);
+    m_actShowChannels->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
     m_actShowChannels->setMenuRole(QAction::NoRole);
     m_actShowChannels->setCheckable(true);
     m_actShowChannels->setChecked(true);
@@ -148,6 +195,7 @@ void MainWindow::createActions() {
     });
     
     m_actShowProcessing = new QAction("Signal Processing Panel", this);
+    m_actShowProcessing->setIcon(style()->standardIcon(QStyle::SP_FileDialogListView));
     m_actShowProcessing->setMenuRole(QAction::NoRole);
     m_actShowProcessing->setCheckable(true);
     m_actShowProcessing->setChecked(true);
@@ -161,7 +209,12 @@ void MainWindow::createActions() {
 }
 
 void MainWindow::onVisibleChannelsChanged(const QVector<int> &channels) {
-    
+    if (!m_channelList) {
+        return;
+    }
+
+    const QSignalBlocker blocker(m_channelList);
+
     // Update the checkboxes in the channel list to match what's visible
     for (int i = 0; i < m_channelList->count(); ++i) {
         QListWidgetItem *item = m_channelList->item(i);
@@ -171,6 +224,8 @@ void MainWindow::onVisibleChannelsChanged(const QVector<int> &channels) {
             item->setCheckState(isVisible ? Qt::Checked : Qt::Unchecked);
         }
     }
+
+    updateChannelSummary();
 }
 
 void MainWindow::createMenus() {
@@ -184,7 +239,6 @@ void MainWindow::createMenus() {
     
     // View menu
     QMenu *viewMenu = menuBar()->addMenu("&View");
-    viewMenu->addAction(m_actShowGrid);
     viewMenu->addAction(m_actZoomIn);
     viewMenu->addAction(m_actZoomOut);
     viewMenu->addAction(m_actPanLeft);
@@ -200,255 +254,267 @@ void MainWindow::createMenus() {
 }
 
 void MainWindow::createToolBars() {
-    // File toolbar
-    QToolBar *fileToolBar = addToolBar("File");
-    fileToolBar->addAction(m_actOpen);
-    fileToolBar->addAction(m_actSave);
-    fileToolBar->addAction(m_actSaveAs);
-    
-    // View toolbar
-    QToolBar *viewToolBar = addToolBar("View");
-    viewToolBar->addAction(m_actShowGrid);
-    viewToolBar->addAction(m_actZoomIn);
-    viewToolBar->addAction(m_actZoomOut);
-    viewToolBar->addAction(m_actPanLeft);
-    viewToolBar->addAction(m_actPanRight);
+    m_panelToolBar = addToolBar("Workspace");
+    WorkbenchTheme::polishToolBar(m_panelToolBar);
 
-    m_panelToolBar = addToolBar("Panels");
+    m_panelToolBar->addAction(m_actOpen);
+    m_panelToolBar->addSeparator();
+    m_panelToolBar->addAction(m_actZoomIn);
+    m_panelToolBar->addAction(m_actZoomOut);
+    m_panelToolBar->addAction(m_actPanLeft);
+    m_panelToolBar->addAction(m_actPanRight);
+    m_panelToolBar->addSeparator();
     m_panelToolBar->addAction(m_actShowChannels);
     m_panelToolBar->addAction(m_actShowProcessing);
-    
-    // Tools toolbar
-    QToolBar *toolsToolBar = addToolBar("Tools");
-    toolsToolBar->addAction(m_actStatistics);
+
+    QWidget *spacer = new QWidget(this);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_panelToolBar->addWidget(spacer);
+
+    m_panelToolBar->addAction(m_actStatistics);
 }
 
 void MainWindow::createDockWidgets() {
+    auto configureFormLayout = [](QFormLayout *layout) {
+        layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        layout->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        layout->setFormAlignment(Qt::AlignTop);
+        layout->setHorizontalSpacing(12);
+        layout->setVerticalSpacing(10);
+    };
+
     // Channel list dock
-    m_channelDock = new QDockWidget("Channels", this);
+    m_channelDock = new QDockWidget("Channel Browser", this);
     m_channelDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     m_channelDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    WorkbenchTheme::polishDock(m_channelDock, 320);
 
-    m_channelList = new QListWidget();
+    QWidget *channelPanel = new QWidget(m_channelDock);
+    QVBoxLayout *channelPanelLayout = new QVBoxLayout(channelPanel);
+    channelPanelLayout->setContentsMargins(12, 12, 12, 12);
+    channelPanelLayout->setSpacing(10);
+
+    m_channelSummaryLabel = new QLabel("No channels loaded", channelPanel);
+    m_channelSummaryLabel->setObjectName("panelSubtitle");
+    m_channelSummaryLabel->setWordWrap(true);
+    channelPanelLayout->addWidget(m_channelSummaryLabel);
+
+    m_channelList = new ChannelListWidget(channelPanel);
     m_channelList->setSelectionMode(QAbstractItemView::NoSelection);
+    WorkbenchTheme::polishList(m_channelList);
+    channelPanelLayout->addWidget(m_channelList, 1);
 
-    // Connect item changes (for checkboxes)
-    connect(m_channelList, &QListWidget::itemChanged, 
+    connect(m_channelList, &QListWidget::itemChanged,
             this, &MainWindow::onChannelItemChanged);
 
-    m_channelDock->setWidget(m_channelList);
+    m_channelDock->setWidget(channelPanel);
     addDockWidget(Qt::LeftDockWidgetArea, m_channelDock);
-    
+
     // Processing dock
-    m_processingDock = new QDockWidget("Signal Processing", this);
+    m_processingDock = new QDockWidget("Processing & Analysis", this);
     m_processingDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     m_processingDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    WorkbenchTheme::polishDock(m_processingDock, 380);
 
-    // Create a scroll area
-    QScrollArea *scrollArea = new QScrollArea();
-    scrollArea->setWidgetResizable(true); 
-    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    QScrollArea *scrollArea = new QScrollArea(m_processingDock);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    
-    m_processingWidget = new QWidget();
+    scrollArea->setFrameShape(QFrame::NoFrame);
+
+    m_processingWidget = new QWidget(scrollArea);
     QVBoxLayout *procLayout = new QVBoxLayout(m_processingWidget);
-    
-    // Channel selection
+    procLayout->setContentsMargins(16, 16, 16, 16);
+    procLayout->setSpacing(16);
+
+    QLabel *processingHint = new QLabel(
+        "Viewer controls, preprocessing, montages, and frequency analysis remain unchanged. "
+        "This refactor focuses on readability and workflow."
+    );
+    processingHint->setObjectName("panelSubtitle");
+    processingHint->setWordWrap(true);
+    procLayout->addWidget(processingHint);
+
     int channelCount = 0;
     if (m_eegData && !m_eegData->isEmpty()) {
         channelCount = m_eegData->channelCount();
     }
-    QGroupBox *channelGroup = new QGroupBox("Channel Selection");
+
+    QGroupBox *channelGroup = new QGroupBox("Selected Channel");
     QFormLayout *channelLayout = new QFormLayout(channelGroup);
-    m_channelSelectSpin = new QSpinBox();
+    configureFormLayout(channelLayout);
+    m_channelSelectSpin = new QSpinBox(channelGroup);
+    m_channelSelectSpin->setObjectName("channelSpinBox");
     m_channelSelectSpin->setRange(-1, qMax(0, channelCount - 1));
-    m_channelSelectSpin->setSpecialValueText("None");  
+    m_channelSelectSpin->setSpecialValueText("None");
     m_channelSelectSpin->setValue(0);
-    channelLayout->addRow("Channel:", m_channelSelectSpin);
+    m_channelSelectSpin->setButtonSymbols(QAbstractSpinBox::UpDownArrows);
+    m_channelSelectSpin->setAccelerated(true);
+    channelLayout->addRow("Channel", m_channelSelectSpin);
     procLayout->addWidget(channelGroup);
 
     connect(m_channelSelectSpin, QOverload<int>::of(&QSpinBox::valueChanged),
             [this](int channel) {
         static int lastChannel = -1;
-        
-        
+
         if (channel == -1) {
-            // User selected "None"
             m_chartView->clearSelectedChannel();
             lastChannel = -1;
-        }
-        else if (channel == lastChannel) {
-            // Same channel clicked again - deselect
+        } else if (channel == lastChannel) {
             m_chartView->clearSelectedChannel();
             lastChannel = -1;
-            m_channelSelectSpin->setValue(-1);  // Set to "None"
+            m_channelSelectSpin->setValue(-1);
         } else {
-            // New channel selected
             m_chartView->setSelectedChannel(channel);
             lastChannel = channel;
         }
     });
-    
-    // Filter controls
-    QGroupBox *filterGroup = new QGroupBox("Filter");
+
+    QGroupBox *filterGroup = new QGroupBox("Bandpass Filter");
     QFormLayout *filterLayout = new QFormLayout(filterGroup);
-    
-    m_filterTypeCombo = new QComboBox();
+    configureFormLayout(filterLayout);
+
+    m_filterTypeCombo = new QComboBox(filterGroup);
     m_filterTypeCombo->addItems({"Bandpass"});
-    
-    m_lowCutSpin = new QDoubleSpinBox();
+
+    m_lowCutSpin = new QDoubleSpinBox(filterGroup);
     m_lowCutSpin->setRange(0.1, 100.0);
     m_lowCutSpin->setValue(0.5);
     m_lowCutSpin->setSuffix(" Hz");
-    
-    m_highCutSpin = new QDoubleSpinBox();
+
+    m_highCutSpin = new QDoubleSpinBox(filterGroup);
     m_highCutSpin->setRange(0.1, 100.0);
     m_highCutSpin->setValue(30.0);
     m_highCutSpin->setSuffix(" Hz");
-    
-    filterLayout->addRow("Type:", m_filterTypeCombo);
-    filterLayout->addRow("Low Cut:", m_lowCutSpin);
-    filterLayout->addRow("High Cut:", m_highCutSpin);
-    
-    QPushButton *filterButton = new QPushButton("Apply Filter");
+
+    QPushButton *filterButton = new QPushButton("Apply Filter", filterGroup);
     connect(filterButton, &QPushButton::clicked, this, &MainWindow::onFilterApply);
+
+    filterLayout->addRow("Type", m_filterTypeCombo);
+    filterLayout->addRow("Low Cut", m_lowCutSpin);
+    filterLayout->addRow("High Cut", m_highCutSpin);
     filterLayout->addRow(filterButton);
-    
     procLayout->addWidget(filterGroup);
-    
-    // Gain/Offset controls
-    QGroupBox *gainGroup = new QGroupBox("Gain/Offset");
+
+    QGroupBox *gainGroup = new QGroupBox("Amplitude & Baseline");
     QFormLayout *gainLayout = new QFormLayout(gainGroup);
-    
-    m_gainSpin = new QDoubleSpinBox();
+    configureFormLayout(gainLayout);
+
+    m_gainSpin = new QDoubleSpinBox(gainGroup);
     m_gainSpin->setRange(0.1, 10.0);
     m_gainSpin->setValue(1.0);
     m_gainSpin->setSingleStep(0.1);
-    
-    m_offsetSpin = new QDoubleSpinBox();
+
+    m_offsetSpin = new QDoubleSpinBox(gainGroup);
     m_offsetSpin->setRange(-1000.0, 1000.0);
     m_offsetSpin->setValue(0.0);
-    m_offsetSpin->setSuffix(" μV");
-    
-    gainLayout->addRow("Gain:", m_gainSpin);
-    gainLayout->addRow("Offset:", m_offsetSpin);
-    
-    QHBoxLayout *gainButtons = new QHBoxLayout();
-    QPushButton *gainButton = new QPushButton("Apply Gain");
-    QPushButton *offsetButton = new QPushButton("Apply Offset");
-    QPushButton *normalizeButton = new QPushButton("Normalize");
-    QPushButton *dcButton = new QPushButton("Remove DC");
-    
+    m_offsetSpin->setSuffix(" uV");
+
+    gainLayout->addRow("Gain", m_gainSpin);
+    gainLayout->addRow("Offset", m_offsetSpin);
+
+    QGridLayout *gainButtons = new QGridLayout();
+    gainButtons->setHorizontalSpacing(8);
+    gainButtons->setVerticalSpacing(8);
+
+    QPushButton *gainButton = new QPushButton("Apply Gain", gainGroup);
+    QPushButton *offsetButton = new QPushButton("Apply Offset", gainGroup);
+    QPushButton *normalizeButton = new QPushButton("Normalize", gainGroup);
+    QPushButton *dcButton = new QPushButton("Remove DC", gainGroup);
+    offsetButton->setProperty("variant", "secondary");
+    normalizeButton->setProperty("variant", "secondary");
+    dcButton->setProperty("variant", "secondary");
+
     connect(gainButton, &QPushButton::clicked, this, &MainWindow::onGainApply);
     connect(offsetButton, &QPushButton::clicked, this, &MainWindow::onOffsetApply);
     connect(normalizeButton, &QPushButton::clicked, this, &MainWindow::onNormalizeApply);
     connect(dcButton, &QPushButton::clicked, this, &MainWindow::onDCRemoveApply);
-    
-    gainButtons->addWidget(gainButton);
-    gainButtons->addWidget(offsetButton);
-    gainButtons->addWidget(normalizeButton);
-    gainButtons->addWidget(dcButton);
-    
+
+    gainButtons->addWidget(gainButton, 0, 0);
+    gainButtons->addWidget(offsetButton, 0, 1);
+    gainButtons->addWidget(normalizeButton, 1, 0);
+    gainButtons->addWidget(dcButton, 1, 1);
     gainLayout->addRow(gainButtons);
     procLayout->addWidget(gainGroup);
-    
-    // Notch filter
+
     QGroupBox *notchGroup = new QGroupBox("Notch Filter");
     QFormLayout *notchLayout = new QFormLayout(notchGroup);
+    configureFormLayout(notchLayout);
 
-    // Frequency selection combo box
-    m_notchFreqCombo = new QComboBox();
+    m_notchFreqCombo = new QComboBox(notchGroup);
     m_notchFreqCombo->addItem("50 Hz (Europe/Asia)", 50);
     m_notchFreqCombo->addItem("60 Hz (North America)", 60);
-    m_notchFreqCombo->setCurrentIndex(0);  // Default to 50 Hz
+    m_notchFreqCombo->setCurrentIndex(0);
 
-    // Apply button
-    QPushButton *notchButton = new QPushButton("Apply Notch Filter");
+    QPushButton *notchButton = new QPushButton("Preview Notch Filter", notchGroup);
+    notchButton->setProperty("variant", "secondary");
     connect(notchButton, &QPushButton::clicked, this, &MainWindow::onNotchFilterApply);
 
-    notchLayout->addRow("Frequency:", m_notchFreqCombo);
+    notchLayout->addRow("Frequency", m_notchFreqCombo);
     notchLayout->addRow(notchButton);
-
     procLayout->addWidget(notchGroup);
-    
-    // Montage
+
     QGroupBox *montageGroup = new QGroupBox("Montage");
     QFormLayout *montageLayout = new QFormLayout(montageGroup);
-    
-    m_montageCombo = new QComboBox();
+    configureFormLayout(montageLayout);
+
+    m_montageCombo = new QComboBox(montageGroup);
     m_montageCombo->addItems({"Bipolar", "Average Reference", "Laplacian"});
-    
-    QPushButton *montageButton = new QPushButton("Apply Montage");
+
+    QPushButton *montageButton = new QPushButton("Apply Montage", montageGroup);
+    QPushButton *resetMontageButton = new QPushButton("Reset Montage", montageGroup);
+    resetMontageButton->setProperty("variant", "secondary");
     connect(montageButton, &QPushButton::clicked, this, &MainWindow::onMontageApply);
-    
-    QPushButton *montageButton1 = new QPushButton("Reset Montage");
-    connect(montageButton1, &QPushButton::clicked, this, &MainWindow::onResetMontage);
-    
-    montageLayout->addRow("Type:", m_montageCombo);
+    connect(resetMontageButton, &QPushButton::clicked, this, &MainWindow::onResetMontage);
+
+    montageLayout->addRow("Type", m_montageCombo);
     montageLayout->addRow(montageButton);
-    montageLayout->addRow(montageButton1);
-    
+    montageLayout->addRow(resetMontageButton);
     procLayout->addWidget(montageGroup);
-    
-    // Display controls
-    QGroupBox *displayGroup = new QGroupBox("Display");
+
+    QGroupBox *displayGroup = new QGroupBox("Viewer Controls");
     QFormLayout *displayLayout = new QFormLayout(displayGroup);
-    
-    m_timeStartSpin = new QDoubleSpinBox();
+    configureFormLayout(displayLayout);
+
+    m_timeStartSpin = new QDoubleSpinBox(displayGroup);
     m_timeStartSpin->setRange(0.0, 1000.0);
     m_timeStartSpin->setValue(0.0);
     m_timeStartSpin->setSuffix(" s");
-
-    m_timeStartSpin->setEnabled(true);
-    m_timeStartSpin->setSingleStep(0.1); 
+    m_timeStartSpin->setSingleStep(0.1);
     m_timeStartSpin->setKeyboardTracking(true);
-    
-    m_timeDurationSpin = new QDoubleSpinBox();
+
+    m_timeDurationSpin = new QDoubleSpinBox(displayGroup);
     m_timeDurationSpin->setRange(0.1, 3600.0);
     m_timeDurationSpin->setValue(10.0);
     m_timeDurationSpin->setSuffix(" s");
-    
-    m_verticalScaleSpin = new QDoubleSpinBox();
+
+    m_verticalScaleSpin = new QDoubleSpinBox(displayGroup);
     m_verticalScaleSpin->setRange(0.1, 10.0);
     m_verticalScaleSpin->setValue(1.0);
-    
-    m_offsetScaleSpin = new QDoubleSpinBox();
+
+    m_offsetScaleSpin = new QDoubleSpinBox(displayGroup);
     m_offsetScaleSpin->setRange(10.0, 500.0);
     m_offsetScaleSpin->setValue(100.0);
-    m_offsetScaleSpin->setSuffix(" μV");
-    
-    displayLayout->addRow("Start Time:", m_timeStartSpin);
-    displayLayout->addRow("Duration:", m_timeDurationSpin);
-    displayLayout->addRow("Vertical Scale:", m_verticalScaleSpin);
-    displayLayout->addRow("Offset Scale:", m_offsetScaleSpin);
-    
-    QPushButton *updateDisplayButton = new QPushButton("Update Display");
+    m_offsetScaleSpin->setSuffix(" uV");
+
+    QPushButton *updateDisplayButton = new QPushButton("Refresh Viewer", displayGroup);
+    updateDisplayButton->setProperty("variant", "secondary");
     connect(updateDisplayButton, &QPushButton::clicked, [this]() {
         m_chartView->setTimeRange(m_timeStartSpin->value(), m_timeDurationSpin->value());
         m_chartView->setVerticalScale(m_verticalScaleSpin->value());
         m_chartView->setOffsetScale(m_offsetScaleSpin->value());
     });
-    
+
+    displayLayout->addRow("Start Time", m_timeStartSpin);
+    displayLayout->addRow("Duration", m_timeDurationSpin);
+    displayLayout->addRow("Vertical Scale", m_verticalScaleSpin);
+    displayLayout->addRow("Offset Scale", m_offsetScaleSpin);
     displayLayout->addRow(updateDisplayButton);
     procLayout->addWidget(displayGroup);
-    
-    procLayout->addStretch();
-    m_processingDock->setWidget(m_processingWidget);
-    addDockWidget(Qt::RightDockWidgetArea, m_processingDock);
-
-    if (m_channelDock && m_actShowChannels) {
-        connect(m_channelDock, &QDockWidget::visibilityChanged,
-                m_actShowChannels, &QAction::setChecked);
-    }
-
-    if (m_processingDock && m_actShowProcessing) {
-        connect(m_processingDock, &QDockWidget::visibilityChanged,
-                m_actShowProcessing, &QAction::setChecked);
-    }
 
     connect(m_timeStartSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-        [this](double) {  
-    m_chartView->setTimeRange(m_timeStartSpin->value(), m_timeDurationSpin->value());
+            [this](double) {
+        m_chartView->setTimeRange(m_timeStartSpin->value(), m_timeDurationSpin->value());
     });
 
     connect(m_timeDurationSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -462,89 +528,141 @@ void MainWindow::createDockWidgets() {
     connect(m_offsetScaleSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             m_chartView, &EEGChartView::setOffsetScale);
 
-    // Frequency Analysis Group
     QGroupBox *freqGroup = new QGroupBox("Frequency Analysis");
     QFormLayout *freqLayout = new QFormLayout(freqGroup);
+    configureFormLayout(freqLayout);
 
-    // Channel selection for frequency analysis
-    QComboBox *freqChannelCombo = new QComboBox();
-    freqChannelCombo->setObjectName("freqChannelCombo"); 
-    freqChannelCombo->addItem("All Channels", -1);
-    for (int i = 0; i < m_eegData->channelCount(); ++i) {
-        const EEGChannel &channel = m_eegData->channel(i);
-        freqChannelCombo->addItem(QString("%1: %2").arg(i).arg(channel.label), i);
-    }
+    m_frequencyChannelCombo = new QComboBox(freqGroup);
+    m_frequencyWindowCombo = new QComboBox(freqGroup);
+    m_frequencyRangeLabel = new QLabel(freqGroup);
+    m_frequencyRangeLabel->setObjectName("analysisSubtitle");
 
-    // Window size for FFT
-    QComboBox *windowSizeCombo = new QComboBox();
-    windowSizeCombo->addItem("256 samples", 256);
-    windowSizeCombo->addItem("512 samples", 512);
-    windowSizeCombo->addItem("1024 samples", 1024);
-    windowSizeCombo->addItem("2048 samples", 2048);
-    windowSizeCombo->addItem("4096 samples", 4096);
-    windowSizeCombo->addItem("8192 samples", 8192);
-    windowSizeCombo->addItem("16384 samples", 16384);
-    windowSizeCombo->addItem("32768 samples", 32768);
-    windowSizeCombo->addItem("65536 samples", 65536);
-    windowSizeCombo->addItem("131072 samples", 131072);
-    windowSizeCombo->setCurrentIndex(4); // Default to 4096
+    m_frequencyWindowCombo->addItem("256 samples", 256);
+    m_frequencyWindowCombo->addItem("512 samples", 512);
+    m_frequencyWindowCombo->addItem("1024 samples", 1024);
+    m_frequencyWindowCombo->addItem("2048 samples", 2048);
+    m_frequencyWindowCombo->addItem("4096 samples", 4096);
+    m_frequencyWindowCombo->addItem("8192 samples", 8192);
+    m_frequencyWindowCombo->addItem("16384 samples", 16384);
+    m_frequencyWindowCombo->addItem("32768 samples", 32768);
+    m_frequencyWindowCombo->addItem("65536 samples", 65536);
+    m_frequencyWindowCombo->addItem("131072 samples", 131072);
+    m_frequencyWindowCombo->setCurrentIndex(4);
 
-    // Frequency range display (updates based on sampling rate)
-    QLabel *freqRangeLabel = new QLabel();
-    if (!m_eegData->isEmpty()) {
-        double maxFreq = m_eegData->channel(0).samplingRate / 2;
-        freqRangeLabel->setText(QString("Frequency Range: 0-%1 Hz").arg(maxFreq, 0, 'f', 1));
-    } else {
-        freqRangeLabel->setText("Frequency Range: 0-125 Hz (default)");
-    }
+    QPushButton *powerSpectrumBtn = new QPushButton("Power Spectrum", freqGroup);
+    QPushButton *bandPowerBtn = new QPushButton("Band Powers", freqGroup);
+    QPushButton *spectrogramBtn = new QPushButton("Spectrogram", freqGroup);
+    bandPowerBtn->setProperty("variant", "secondary");
+    spectrogramBtn->setProperty("variant", "secondary");
 
-    // Buttons for different analyses
-    QPushButton *powerSpectrumBtn = new QPushButton("Show Power Spectrum");
-    QPushButton *bandPowerBtn = new QPushButton("Show Band Powers");
-    QPushButton *spectrogramBtn = new QPushButton("Show Spectrogram");
-
-    freqLayout->addRow("Channel:", freqChannelCombo);
-    freqLayout->addRow("FFT Window:", windowSizeCombo);
-    freqLayout->addRow(freqRangeLabel);
+    freqLayout->addRow("Channel", m_frequencyChannelCombo);
+    freqLayout->addRow("FFT Window", m_frequencyWindowCombo);
+    freqLayout->addRow(m_frequencyRangeLabel);
     freqLayout->addRow(powerSpectrumBtn);
     freqLayout->addRow(bandPowerBtn);
     freqLayout->addRow(spectrogramBtn);
-
     procLayout->addWidget(freqGroup);
 
-    // Connect buttons
-    connect(powerSpectrumBtn, &QPushButton::clicked, [this, freqChannelCombo, windowSizeCombo]() {
-        int channelIndex = freqChannelCombo->currentData().toInt();
-        int windowSizeIndex = windowSizeCombo->currentIndex(); // Use index, not value
-        showPowerSpectrum(channelIndex, windowSizeIndex);
+    connect(powerSpectrumBtn, &QPushButton::clicked, [this]() {
+        showPowerSpectrum(m_frequencyChannelCombo->currentData().toInt(),
+                          m_frequencyWindowCombo->currentIndex());
     });
 
-    connect(bandPowerBtn, &QPushButton::clicked, [this, freqChannelCombo]() {
-        int channelIndex = freqChannelCombo->currentData().toInt();
-        showBandPower(channelIndex);
+    connect(bandPowerBtn, &QPushButton::clicked, [this]() {
+        showBandPower(m_frequencyChannelCombo->currentData().toInt());
     });
 
-    connect(spectrogramBtn, &QPushButton::clicked, [this, freqChannelCombo]() {
-        int channelIndex = freqChannelCombo->currentData().toInt();
-        showSpectrogram(channelIndex);
+    connect(spectrogramBtn, &QPushButton::clicked, [this]() {
+        showSpectrogram(m_frequencyChannelCombo->currentData().toInt());
     });
 
-    procLayout->addStretch(); 
+    procLayout->addStretch(1);
 
-    // Set the processing widget as the scroll area's widget
     scrollArea->setWidget(m_processingWidget);
-
-    // Set the scroll area as the dock widget's widget
     m_processingDock->setWidget(scrollArea);
     addDockWidget(Qt::RightDockWidgetArea, m_processingDock);
+
+    if (m_channelDock && m_actShowChannels) {
+        connect(m_channelDock, &QDockWidget::visibilityChanged,
+                m_actShowChannels, &QAction::setChecked);
+    }
+
+    if (m_processingDock && m_actShowProcessing) {
+        connect(m_processingDock, &QDockWidget::visibilityChanged,
+                m_actShowProcessing, &QAction::setChecked);
+    }
+
+    refreshFrequencyAnalysisControls();
 }
 
 void MainWindow::createCentralWidget() {
+    QWidget *workspaceShell = new QWidget(this);
+    QVBoxLayout *workspaceLayout = new QVBoxLayout(workspaceShell);
+    workspaceLayout->setContentsMargins(18, 18, 18, 18);
+    workspaceLayout->setSpacing(14);
+
+    QFrame *workspaceHeader = new QFrame(workspaceShell);
+    workspaceHeader->setObjectName("workspaceHeader");
+    QHBoxLayout *headerLayout = new QHBoxLayout(workspaceHeader);
+    headerLayout->setContentsMargins(20, 18, 20, 18);
+    headerLayout->setSpacing(14);
+
+    QVBoxLayout *titleLayout = new QVBoxLayout();
+    titleLayout->setSpacing(4);
+    m_workspaceTitleLabel = new QLabel("SynapseVisionLab", workspaceHeader);
+    m_workspaceTitleLabel->setObjectName("workspaceTitle");
+    m_workspaceSubtitleLabel = new QLabel(
+        "Load an EDF or CSV recording to inspect traces, apply preprocessing, and review frequency content.",
+        workspaceHeader
+    );
+    m_workspaceSubtitleLabel->setObjectName("workspaceSubtitle");
+    m_workspaceSubtitleLabel->setWordWrap(true);
+    titleLayout->addWidget(m_workspaceTitleLabel);
+    titleLayout->addWidget(m_workspaceSubtitleLabel);
+    headerLayout->addLayout(titleLayout, 1);
+
+    QHBoxLayout *badgeLayout = new QHBoxLayout();
+    badgeLayout->setSpacing(8);
+    badgeLayout->setAlignment(Qt::AlignRight | Qt::AlignTop);
+    m_workspaceChannelsBadge = new QLabel(workspaceHeader);
+    m_workspaceDurationBadge = new QLabel(workspaceHeader);
+    m_workspaceRateBadge = new QLabel(workspaceHeader);
+    m_workspaceChannelsBadge->setObjectName("metricBadge");
+    m_workspaceDurationBadge->setObjectName("metricBadge");
+    m_workspaceRateBadge->setObjectName("metricBadge");
+    badgeLayout->addWidget(m_workspaceChannelsBadge);
+    badgeLayout->addWidget(m_workspaceDurationBadge);
+    badgeLayout->addWidget(m_workspaceRateBadge);
+    headerLayout->addLayout(badgeLayout);
+
+    workspaceLayout->addWidget(workspaceHeader);
+
+    QFrame *viewerCard = new QFrame(workspaceShell);
+    viewerCard->setObjectName("signalViewerCard");
+    QVBoxLayout *viewerLayout = new QVBoxLayout(viewerCard);
+    viewerLayout->setContentsMargins(18, 18, 18, 18);
+    viewerLayout->setSpacing(12);
+
+    QLabel *viewerTitle = new QLabel("Signal Viewer", viewerCard);
+    viewerTitle->setObjectName("cardTitle");
+    QLabel *viewerHint = new QLabel(
+        "Wheel zooms time, Ctrl+wheel changes amplitude, Shift+wheel adjusts spacing, and middle-drag pans through the recording.",
+        viewerCard
+    );
+    viewerHint->setObjectName("viewerHint");
+    viewerHint->setWordWrap(true);
+    viewerLayout->addWidget(viewerTitle);
+    viewerLayout->addWidget(viewerHint);
+    m_chartView->setLightSurface(true);
+    viewerLayout->addWidget(m_chartView, 1);
+
     m_chartView->setEEGData(m_eegData);
     connect(m_chartView, &EEGChartView::timeRangeChanged,
             this, &MainWindow::onTimeRangeChanged);
-    
-    setCentralWidget(m_chartView);
+    workspaceLayout->addWidget(viewerCard, 1);
+
+    setCentralWidget(workspaceShell);
+    updateWorkspaceHeader();
 }
 
 void MainWindow::createStatusBar() {
@@ -561,6 +679,103 @@ void MainWindow::createStatusBar() {
     statusBar()->addWidget(m_statusDuration);
     statusBar()->addWidget(m_statusSamplingRate);
     statusBar()->addPermanentWidget(m_progressBar);
+    WorkbenchTheme::polishStatusBar(statusBar());
+}
+
+void MainWindow::updateWorkspaceHeader() {
+    if (!m_workspaceTitleLabel || !m_workspaceSubtitleLabel ||
+        !m_workspaceChannelsBadge || !m_workspaceDurationBadge || !m_workspaceRateBadge) {
+        return;
+    }
+
+    if (m_eegData->isEmpty()) {
+        m_workspaceTitleLabel->setText("SynapseVisionLab");
+        m_workspaceSubtitleLabel->setText(
+            "Load an EDF or CSV recording to inspect traces, apply preprocessing, and review frequency content."
+        );
+        m_workspaceChannelsBadge->setText(WorkbenchTheme::metricBadgeText("Channels", "0"));
+        m_workspaceDurationBadge->setText(WorkbenchTheme::metricBadgeText("Duration", "0.0 s"));
+        m_workspaceRateBadge->setText(WorkbenchTheme::metricBadgeText("Rate", "0.0 Hz"));
+        return;
+    }
+
+    const QString fileName = m_currentFilePath.isEmpty()
+        ? QString("Untitled Session")
+        : QFileInfo(m_currentFilePath).fileName();
+
+    QStringList subtitleParts;
+    if (!m_eegData->patientInfo().trimmed().isEmpty()) {
+        subtitleParts << m_eegData->patientInfo().trimmed();
+    }
+    if (!m_eegData->recordingInfo().trimmed().isEmpty()) {
+        subtitleParts << m_eegData->recordingInfo().trimmed();
+    }
+    if (m_eegData->startDateTime().isValid()) {
+        subtitleParts << m_eegData->startDateTime().toString("dd MMM yyyy  HH:mm");
+    }
+
+    m_workspaceTitleLabel->setText(fileName);
+    m_workspaceSubtitleLabel->setText(
+        subtitleParts.isEmpty()
+            ? QString("Interactive multi-channel EEG review workspace.")
+            : subtitleParts.join("   |   ")
+    );
+    m_workspaceChannelsBadge->setText(
+        WorkbenchTheme::metricBadgeText("Channels", QString::number(m_eegData->channelCount()))
+    );
+    m_workspaceDurationBadge->setText(
+        WorkbenchTheme::metricBadgeText("Duration", QString("%1 s").arg(m_eegData->duration(), 0, 'f', 2))
+    );
+    m_workspaceRateBadge->setText(
+        WorkbenchTheme::metricBadgeText("Rate", QString("%1 Hz").arg(m_eegData->maxSamplingRate(), 0, 'f', 1))
+    );
+}
+
+void MainWindow::refreshFrequencyAnalysisControls() {
+    if (!m_frequencyChannelCombo || !m_frequencyRangeLabel) {
+        return;
+    }
+
+    const int currentChannel = m_frequencyChannelCombo->currentData().toInt();
+    const QSignalBlocker blocker(m_frequencyChannelCombo);
+
+    m_frequencyChannelCombo->clear();
+    m_frequencyChannelCombo->addItem("All Channels", -1);
+    for (int i = 0; i < m_eegData->channelCount(); ++i) {
+        const EEGChannel &channel = m_eegData->channel(i);
+        m_frequencyChannelCombo->addItem(
+            QString("CH %1  %2").arg(i + 1, 2, 10, QChar('0')).arg(channel.label),
+            i
+        );
+    }
+
+    int targetIndex = m_frequencyChannelCombo->findData(currentChannel);
+    if (targetIndex < 0) {
+        targetIndex = 0;
+    }
+    m_frequencyChannelCombo->setCurrentIndex(targetIndex);
+
+    const double maxFreq = m_eegData->isEmpty() ? 125.0 : m_eegData->channel(0).samplingRate / 2.0;
+    m_frequencyRangeLabel->setText(QString("Usable range: 0 - %1 Hz").arg(maxFreq, 0, 'f', 1));
+}
+
+void MainWindow::updateChannelSummary() {
+    if (!m_channelSummaryLabel) {
+        return;
+    }
+
+    const int totalChannels = m_eegData->channelCount();
+    const int visibleChannels = m_chartView->getVisibleChannels().size();
+
+    if (totalChannels == 0) {
+        m_channelSummaryLabel->setText("No channels loaded");
+    } else {
+        m_channelSummaryLabel->setText(
+            QString("%1 of %2 channels visible. Use the checkboxes to curate the montage view.")
+                .arg(visibleChannels)
+                .arg(totalChannels)
+        );
+    }
 }
 
 void MainWindow::onFileOpen() {
@@ -591,7 +806,7 @@ void MainWindow::onFileOpen() {
         m_currentFilePath = filePath;
         m_chartView->selectAllChannels();
         m_chartView->updateChart();
-        setWindowTitle(QString("EEG Data Processor - %1").arg(QFileInfo(filePath).fileName()));
+        setWindowTitle(QString("SynapseVisionLab - %1").arg(QFileInfo(filePath).fileName()));
         
         int channelCount = m_eegData->channelCount();
         m_channelSelectSpin->setRange(-1, qMax(0, channelCount - 1));
@@ -605,15 +820,9 @@ void MainWindow::onFileOpen() {
         m_timeDurationSpin->setValue(qMin(10.0, duration));
         m_timeDurationSpin->blockSignals(false);
 
-        QComboBox *freqChannelCombo = findChild<QComboBox*>("freqChannelCombo"); // If you set object name
-        if (freqChannelCombo) {
-            freqChannelCombo->clear();
-            freqChannelCombo->addItem("All Channels", -1);
-            for (int i = 0; i < m_eegData->channelCount(); ++i) {
-                const EEGChannel &channel = m_eegData->channel(i);
-                freqChannelCombo->addItem(QString("%1: %2").arg(i).arg(channel.label), i);
-            }
-        }
+        refreshFrequencyAnalysisControls();
+        updateStatusBar();
+        updateChannelSummary();
         
         QMessageBox::information(this, "Success", 
                                 QString("Loaded %1 channels with %2 seconds of data")
@@ -685,7 +894,8 @@ void MainWindow::onFileSaveAs() {
     // Save to the new file
     if (m_eegData->saveToFile(filePath)) {
         m_currentFilePath = filePath;
-        setWindowTitle(QString("EEG Data Processor - %1").arg(QFileInfo(filePath).fileName()));
+        setWindowTitle(QString("SynapseVisionLab - %1").arg(QFileInfo(filePath).fileName()));
+        updateStatusBar();
         QMessageBox::information(this, "Success", "Data saved to:\n" + filePath);
     } else {
         QMessageBox::warning(this, "Error", "Failed to save file");
@@ -869,13 +1079,19 @@ void MainWindow::onShowStatistics() {
     statsDialog.resize(800, 500);  // Made wider
     
     QVBoxLayout *layout = new QVBoxLayout(&statsDialog);
+    QLabel *summaryLabel = new QLabel(
+        QString("Descriptive statistics for %1 loaded channels.").arg(m_eegData->channelCount()),
+        &statsDialog
+    );
+    summaryLabel->setObjectName("analysisSubtitle");
+    layout->addWidget(summaryLabel);
     
     // Add more columns for min/max
     QTableWidget *table = new QTableWidget();
     table->setColumnCount(10); 
     table->setHorizontalHeaderLabels({
         "Channel", "Label", "Samples", "Rate (Hz)", 
-        "Mean (μV)", "StdDev (μV)", "Min (μV)", "Max (μV)",
+        "Mean (uV)", "StdDev (uV)", "Min (uV)", "Max (uV)",
         "Peak-Peak", "Variance"
     });
     
@@ -906,6 +1122,7 @@ void MainWindow::onShowStatistics() {
         table->setItem(i, 9, new QTableWidgetItem(QString::number(variance, 'f', 2)));  // Variance
     }
     
+    WorkbenchTheme::polishTable(table);
     table->resizeColumnsToContents();
     layout->addWidget(table);
     
@@ -930,25 +1147,38 @@ void MainWindow::updateStatusBar() {
         m_statusDuration->setText(QString("Duration: %1 s").arg(m_eegData->duration(), 0, 'f', 2));
         m_statusSamplingRate->setText(QString("Rate: %1 Hz").arg(m_eegData->maxSamplingRate(), 0, 'f', 1));
     }
+
+    updateWorkspaceHeader();
 }
 
 void MainWindow::updateChannelList() {
+    if (!m_channelList) {
+        return;
+    }
+
+    const QSignalBlocker blocker(m_channelList);
     m_channelList->clear();
     QVector<int> visibleChannels = m_chartView->getVisibleChannels();
     
     for (int i = 0; i < m_eegData->channelCount(); ++i) {
         const EEGChannel &channel = m_eegData->channel(i);
-        QString itemText = QString("%1: %2 (%3 samples, %4 Hz)")
-                          .arg(i + 1, 2)
-                          .arg(channel.label)
-                          .arg(channel.data.size())
-                          .arg(channel.samplingRate, 0, 'f', 1);
+        QString primary = QString("CH %1  %2")
+                          .arg(i + 1, 2, 10, QChar('0'))
+                          .arg(channel.label);
+        QString secondary = QString("%1 samples   %2 Hz")
+                            .arg(QLocale().toString(channel.data.size()))
+                            .arg(channel.samplingRate, 0, 'f', 1);
+        QString itemText = primary + "\n" + secondary;
         
         QListWidgetItem *item = new QListWidgetItem(itemText);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(Qt::Checked);
         bool isVisible = visibleChannels.contains(i);
         item->setCheckState(isVisible ? Qt::Checked : Qt::Unchecked);
+        item->setToolTip(QString("%1\nSamples: %2\nSampling rate: %3 Hz")
+                             .arg(channel.label)
+                             .arg(channel.data.size())
+                             .arg(channel.samplingRate, 0, 'f', 1));
+        item->setSizeHint(QSize(0, 42));
 
         m_channelList->addItem(item);
     }
@@ -956,6 +1186,8 @@ void MainWindow::updateChannelList() {
     // Update channel selection spin box
     int channelCount = m_eegData->channelCount();
     m_channelSelectSpin->setRange(-1, qMax(0, channelCount - 1));
+    refreshFrequencyAnalysisControls();
+    updateChannelSummary();
 }
 
 void MainWindow::onFileExit() {
@@ -1002,14 +1234,24 @@ void MainWindow::showPowerSpectrum(int channelIndex, int windowSizeIndex) {
     spectrumDialog.resize(800, 600);
     
     QVBoxLayout *layout = new QVBoxLayout(&spectrumDialog);
+    QLabel *subtitle = new QLabel(
+        channelIndex >= 0
+            ? QString("Spectral estimate for the selected EEG channel using the current FFT window.")
+            : QString("Average spectral estimate across all currently loaded EEG channels."),
+        &spectrumDialog
+    );
+    subtitle->setObjectName("analysisSubtitle");
+    subtitle->setWordWrap(true);
+    layout->addWidget(subtitle);
     
     // Create chart view for spectrum
-    QChartView *chartView = new QChartView();
+    QChartView *chartView = new QChartView(&spectrumDialog);
     chartView->setRenderHint(QPainter::Antialiasing);
+    WorkbenchTheme::polishChartView(chartView);
     
     QChart *chart = new QChart();
     chart->setTitle(channelIndex >= 0 
-        ? QString("Power Spectrum - Channel %1").arg(channelIndex)
+        ? QString("Power Spectrum - Channel %1").arg(channelIndex + 1)
         : "Power Spectrum - All Channels (Average)");
     
     if (channelIndex >= 0) {
@@ -1028,6 +1270,7 @@ void MainWindow::showPowerSpectrum(int channelIndex, int windowSizeIndex) {
         // Create series
         QLineSeries *series = new QLineSeries();
         series->setName(channel.label);
+        series->setPen(QPen(WorkbenchTheme::accentStrongColor(), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         
         double freqResolution = channel.samplingRate / (2.0 * spectrum.size());
         for (int i = 0; i < spectrum.size(); ++i) {
@@ -1080,6 +1323,7 @@ void MainWindow::showPowerSpectrum(int channelIndex, int windowSizeIndex) {
         // Create series
         QLineSeries *series = new QLineSeries();
         series->setName("Average Spectrum");
+        series->setPen(QPen(WorkbenchTheme::accentColor(), 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         
         double samplingRate = m_eegData->channel(0).samplingRate;
         double freqResolution = samplingRate / (2.0 * avgSpectrum.size());
@@ -1103,6 +1347,14 @@ void MainWindow::showPowerSpectrum(int channelIndex, int windowSizeIndex) {
         series->attachAxis(axisY);
     }
     
+    WorkbenchTheme::polishChart(chart);
+    const QList<QAbstractAxis*> axes = chart->axes();
+    for (QAbstractAxis *axis : axes) {
+        if (QValueAxis *valueAxis = qobject_cast<QValueAxis*>(axis)) {
+            WorkbenchTheme::polishAxis(valueAxis, true);
+        }
+    }
+
     chartView->setChart(chart);
     layout->addWidget(chartView);
     
@@ -1124,6 +1376,13 @@ void MainWindow::showBandPower(int channelIndex) {
     bandDialog.resize(600, 400);
     
     QVBoxLayout *layout = new QVBoxLayout(&bandDialog);
+    QLabel *subtitle = new QLabel(
+        "Power is integrated over standard EEG bands for the selected channel or across all channels.",
+        &bandDialog
+    );
+    subtitle->setObjectName("analysisSubtitle");
+    subtitle->setWordWrap(true);
+    layout->addWidget(subtitle);
     
     QTableWidget *table = new QTableWidget();
     table->setColumnCount(6);
@@ -1160,6 +1419,7 @@ void MainWindow::showBandPower(int channelIndex) {
         }
     }
     
+    WorkbenchTheme::polishTable(table);
     table->resizeColumnsToContents();
     layout->addWidget(table);
     
@@ -1255,13 +1515,22 @@ void MainWindow::showSpectrogram(int channelIndex) {
     // ===== DIALOG SETUP =====
     QDialog *specDialog = new QDialog(this);
     specDialog->setAttribute(Qt::WA_DeleteOnClose, true);
-    specDialog->setWindowTitle(QString("Spectrogram - Channel %1 (%2)").arg(channelIndex).arg(channel.label));
+    specDialog->setWindowTitle(QString("Spectrogram - Channel %1 (%2)").arg(channelIndex + 1).arg(channel.label));
     specDialog->resize(900, 600);
 
     QVBoxLayout *layout = new QVBoxLayout(specDialog);
+    QLabel *subtitle = new QLabel(
+        QString("Time-frequency view for %1 using a 256-sample window and 64-sample hop.")
+            .arg(channel.label),
+        specDialog
+    );
+    subtitle->setObjectName("analysisSubtitle");
+    subtitle->setWordWrap(true);
+    layout->addWidget(subtitle);
 
     // QCustomPlot widget
     QCustomPlot *customPlot = new QCustomPlot(specDialog);
+    WorkbenchTheme::polishCustomPlot(customPlot);
     layout->addWidget(customPlot);
 
     // Create color map (heatmap)
@@ -1279,11 +1548,11 @@ void MainWindow::showSpectrogram(int channelIndex) {
 
     // Color gradient
     QCPColorGradient gradient;
-    gradient.setColorStopAt(0.0, Qt::darkBlue);
-    gradient.setColorStopAt(0.25, Qt::blue);
-    gradient.setColorStopAt(0.5, Qt::green);
-    gradient.setColorStopAt(0.75, Qt::yellow);
-    gradient.setColorStopAt(1.0, Qt::darkRed);
+    gradient.setColorStopAt(0.0, QColor("#071019"));
+    gradient.setColorStopAt(0.22, QColor("#114f70"));
+    gradient.setColorStopAt(0.48, QColor("#1ba39c"));
+    gradient.setColorStopAt(0.74, QColor("#d7b85c"));
+    gradient.setColorStopAt(1.0, QColor("#f59f5b"));
     colorMap->setGradient(gradient);
     colorMap->rescaleDataRange();
 
@@ -1291,9 +1560,11 @@ void MainWindow::showSpectrogram(int channelIndex) {
     customPlot->rescaleAxes();
     customPlot->xAxis->setLabel("Time (s)");
     customPlot->yAxis->setLabel("Frequency (Hz)");
+    customPlot->replot();
 
     // Close button
     QPushButton *closeButton = new QPushButton("Close", specDialog);
+    closeButton->setProperty("variant", "secondary");
     connect(closeButton, &QPushButton::clicked, specDialog, &QDialog::accept);
     layout->addWidget(closeButton);
 

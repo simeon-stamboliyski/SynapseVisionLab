@@ -64,6 +64,9 @@ private:
     void createDockWidgets();
     void createCentralWidget();
     void createStatusBar();
+    void updateWorkspaceHeader();
+    void refreshFrequencyAnalysisControls();
+    void updateChannelSummary();
 
     void onChannelItemChanged(QListWidgetItem *item);
     
@@ -90,12 +93,23 @@ private:
     QComboBox *m_notchFreqCombo;
     QComboBox *m_montageCombo;
     QSpinBox *m_channelSelectSpin;
-    
+    QComboBox *m_frequencyChannelCombo;
+    QComboBox *m_frequencyWindowCombo;
+    QLabel *m_frequencyRangeLabel;
+
     // Display controls
     QDoubleSpinBox *m_timeStartSpin;
     QDoubleSpinBox *m_timeDurationSpin;
     QDoubleSpinBox *m_verticalScaleSpin;
     QDoubleSpinBox *m_offsetScaleSpin;
+
+    // Workspace header
+    QLabel *m_workspaceTitleLabel;
+    QLabel *m_workspaceSubtitleLabel;
+    QLabel *m_workspaceChannelsBadge;
+    QLabel *m_workspaceDurationBadge;
+    QLabel *m_workspaceRateBadge;
+    QLabel *m_channelSummaryLabel;
     
     // Menu actions
     QAction *m_actOpen;
@@ -103,7 +117,6 @@ private:
     QAction *m_actSaveAs;
     QAction *m_actExit;
     
-    QAction *m_actShowGrid;
     QAction *m_actShowChannels;
     QAction *m_actShowProcessing; 
     QAction *m_actZoomIn;

@@ -29,6 +29,7 @@ public:
     void setVerticalScale(double scale);
     void setOffsetScale(double offset);
     void setShowGrid(bool show);
+    void setLightSurface(bool lightSurface);
     void setSelectedChannel(int channel);
     void clearSelectedChannel();
     
@@ -49,6 +50,7 @@ protected:
     
 private:
     void createChart();
+    void refreshChartAppearance();
     void updateSeries();
     void zoomChart(double factor, const QPointF &centerPoint);
     void panChart(double dx, double dy);
@@ -66,6 +68,7 @@ private:
     double m_verticalScale;
     double m_offsetScale;
     bool m_showGrid;
+    bool m_lightSurface;
     int m_selectedChannel;
     
     QPoint m_lastMousePos;

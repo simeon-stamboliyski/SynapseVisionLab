@@ -1,4 +1,5 @@
 #include "EEGChartView.h"
+#include "UI/WorkbenchTheme.h"
 #include <QValueAxis>
 #include <QDateTimeAxis>
 #include <QWheelEvent>
@@ -16,6 +17,7 @@ EEGChartView::EEGChartView(QWidget *parent)
       m_verticalScale(1.0),
       m_offsetScale(100.0),
       m_showGrid(true),
+      m_lightSurface(false),
       m_isPanning(false),
       m_isZooming(false),
       m_selectedChannel(-1) {
@@ -23,6 +25,9 @@ EEGChartView::EEGChartView(QWidget *parent)
     setChart(m_chart);
     setRenderHint(QPainter::Antialiasing);
     setRubberBand(QChartView::RectangleRubberBand);
+    setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
+    setMouseTracking(true);
+    WorkbenchTheme::polishChartView(this);
     
     createChart();
     
@@ -51,19 +56,52 @@ void EEGChartView::createChart() {
     QValueAxis *axisX = new QValueAxis;
     axisX->setTitleText("Time (s)");
     axisX->setLabelFormat("%.2f");
+    axisX->setTickCount(7);
     axisX->setGridLineVisible(m_showGrid);
     axisX->setMinorGridLineVisible(false);
     
     QValueAxis *axisY = new QValueAxis;
-    axisY->setTitleText("Amplitude (μV)");
+    axisY->setTitleText("Amplitude (uV)");
     axisY->setLabelFormat("%.0f");
+    axisY->setTickCount(7);
     axisY->setGridLineVisible(m_showGrid);
     axisY->setMinorGridLineVisible(false);
     
     m_chart->addAxis(axisX, Qt::AlignBottom);
     m_chart->addAxis(axisY, Qt::AlignLeft);
     
+    refreshChartAppearance();
     setChart(m_chart);
+}
+
+void EEGChartView::refreshChartAppearance() {
+    if (m_lightSurface) {
+        WorkbenchTheme::polishLightChart(m_chart);
+    } else {
+        WorkbenchTheme::polishChart(m_chart);
+    }
+
+    const QList<QAbstractAxis*> horizontalAxes = m_chart->axes(Qt::Horizontal);
+    for (QAbstractAxis *axis : horizontalAxes) {
+        if (QValueAxis *valueAxis = qobject_cast<QValueAxis*>(axis)) {
+            if (m_lightSurface) {
+                WorkbenchTheme::polishLightAxis(valueAxis, m_showGrid);
+            } else {
+                WorkbenchTheme::polishAxis(valueAxis, m_showGrid);
+            }
+        }
+    }
+
+    const QList<QAbstractAxis*> verticalAxes = m_chart->axes(Qt::Vertical);
+    for (QAbstractAxis *axis : verticalAxes) {
+        if (QValueAxis *valueAxis = qobject_cast<QValueAxis*>(axis)) {
+            if (m_lightSurface) {
+                WorkbenchTheme::polishLightAxis(valueAxis, m_showGrid);
+            } else {
+                WorkbenchTheme::polishAxis(valueAxis, m_showGrid);
+            }
+        }
+    }
 }
 
 void EEGChartView::selectAllChannels() {
@@ -171,9 +209,11 @@ void EEGChartView::updateChart() {
         series->setName(channel.label);
 
         bool isSelected = (channelIndex == m_selectedChannel);
-        int penWidth = isSelected ? 3 : 1;
+        qreal penWidth = isSelected ? 2.8 : 1.45;
         QColor color = getChannelColor(i, isSelected);
-        series->setPen(QPen(color, penWidth));
+        QPen pen(color, penWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        pen.setCosmetic(true);
+        series->setPen(pen);
         
         // Add data points with bounds checking
         int startSample = static_cast<int>(m_startTime * channel.samplingRate);
@@ -216,12 +256,14 @@ void EEGChartView::updateChart() {
         axisY->setRange(yMin - m_offsetScale * 0.5, yMax + m_offsetScale * 0.5);
     }
     
+    refreshChartAppearance();
     m_chart->update();
 }
 
 void EEGChartView::setVisibleChannels(const QVector<int> &channels) {
     m_visibleChannels = channels;
     updateChart();
+    emit visibleChannelsChanged(m_visibleChannels);
 }
 
 void EEGChartView::setTimeRange(double startTime, double duration) {
@@ -259,9 +301,24 @@ void EEGChartView::setShowGrid(bool show) {
     QList<QAbstractAxis*> axesY = m_chart->axes(Qt::Vertical);
     QValueAxis *axisX = axesX.isEmpty() ? nullptr : static_cast<QValueAxis*>(axesX.first());
     QValueAxis *axisY = axesY.isEmpty() ? nullptr : static_cast<QValueAxis*>(axesY.first());
-    axisX->setGridLineVisible(show);
-    axisY->setGridLineVisible(show);
+    if (axisX) {
+        axisX->setGridLineVisible(show);
+    }
+    if (axisY) {
+        axisY->setGridLineVisible(show);
+    }
+    refreshChartAppearance();
     m_chart->update();
+}
+
+void EEGChartView::setLightSurface(bool lightSurface) {
+    if (m_lightSurface == lightSurface) {
+        return;
+    }
+
+    m_lightSurface = lightSurface;
+    refreshChartAppearance();
+    updateChart();
 }
 
 void EEGChartView::wheelEvent(QWheelEvent *event) {
@@ -408,9 +465,6 @@ void EEGChartView::keyPressEvent(QKeyEvent *event) {
         m_verticalScale = qMax(0.1, m_verticalScale * 0.9);
         updateChart();
         break;
-    case Qt::Key_G:
-        setShowGrid(!m_showGrid);
-        break;
     default:
         QChartView::keyPressEvent(event);
     }
@@ -428,13 +482,39 @@ void EEGChartView::clearSelectedChannel() {
 
 QColor EEGChartView::getChannelColor(int index, bool isSelected) const {
     if (isSelected) {
-        return Qt::yellow; 
+        return m_lightSurface ? QColor("#bf6a12") : WorkbenchTheme::warningColor();
     }
-    
-    static const QVector<QColor> colors = {
-        Qt::blue, Qt::red, Qt::green, Qt::magenta,
-        Qt::darkCyan, Qt::darkYellow, Qt::darkMagenta, Qt::darkBlue,
-        Qt::darkRed, Qt::darkGreen, Qt::cyan, Qt::yellow
+
+    static const QVector<QColor> darkColors = {
+        QColor("#66c7ff"),
+        QColor("#7ee0b0"),
+        QColor("#f0b56d"),
+        QColor("#f58b7f"),
+        QColor("#6fd7d4"),
+        QColor("#9dc973"),
+        QColor("#8eb5ff"),
+        QColor("#d69a72"),
+        QColor("#a6d8f0"),
+        QColor("#c8dd7d"),
+        QColor("#efc07b"),
+        QColor("#7cb4aa")
     };
+
+    static const QVector<QColor> lightColors = {
+        QColor("#0f6bd6"),
+        QColor("#2e8b57"),
+        QColor("#c06014"),
+        QColor("#b33b2e"),
+        QColor("#127c75"),
+        QColor("#6f7d12"),
+        QColor("#4a5fd2"),
+        QColor("#8e5b32"),
+        QColor("#14709e"),
+        QColor("#567b2b"),
+        QColor("#9b6c16"),
+        QColor("#3e736b")
+    };
+
+    const QVector<QColor> &colors = m_lightSurface ? lightColors : darkColors;
     return colors[index % colors.size()];
 }
