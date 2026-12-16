@@ -30,11 +30,13 @@ add_executable(SynapseVisionLab
 )
 
 # Force moc to use macOS version
+if(CMAKE_HOST_APPLE)
 set_target_properties(SynapseVisionLab PROPERTIES
     AUTOMOC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/moc"
     AUTOUIC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/uic"
     AUTORCC_EXECUTABLE "/Users/simeonstamboliyski/Qt/5.15.2/clang_64/bin/rcc"
 )
+endif()
 
 target_include_directories(SynapseVisionLab PRIVATE 
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -76,6 +78,9 @@ elseif(WIN32 OR MINGW)
         NAMES iir iir1
         PATHS /Users/simeonstamboliyski/dev/vcpkg/installed/x64-mingw-dynamic/lib
     )
+else()
+    find_path(IIR1_INCLUDE_DIR NAMES iir/Butterworth.h)
+    find_library(IIR1_LIBRARY NAMES iir iir1)
 endif()
 
 if(IIR1_INCLUDE_DIR)
@@ -103,13 +108,15 @@ target_link_libraries(SynapseVisionLab
 # Platform-specific libraries
 if(APPLE)
     target_link_libraries(SynapseVisionLab "/opt/homebrew/lib/libfftw3.dylib")
-endif()
-if(WIN32 OR MINGW)
+elseif(WIN32 OR MINGW)
     target_link_libraries(SynapseVisionLab ${FFTW_LIBRARY})
+else()
+    target_link_libraries(SynapseVisionLab fftw3)
 endif()
 
 if(APPLE)
     set_target_properties(SynapseVisionLab PROPERTIES
         MACOSX_BUNDLE YES
+        MACOSX_BUNDLE_GUI_IDENTIFIER com.synapsevisionlab.app
     )
 endif()

@@ -45,7 +45,7 @@ void EEGChartView::setEEGData(EEGData *data) {
 void EEGChartView::createChart() {
     m_chart->setTitle("EEG Signals");
     m_chart->setAnimationOptions(QChart::NoAnimation);
-    m_chart->legend()->setVisible(true);
+    m_chart->legend()->setVisible(false);  // channel names are shown on the Y axis
     m_chart->legend()->setAlignment(Qt::AlignBottom);
     
     QValueAxis *axisX = new QValueAxis;
@@ -54,8 +54,8 @@ void EEGChartView::createChart() {
     axisX->setGridLineVisible(m_showGrid);
     axisX->setMinorGridLineVisible(false);
     
-    QValueAxis *axisY = new QValueAxis;
-    axisY->setTitleText("Amplitude (μV)");
+    QCategoryAxis *axisY = new QCategoryAxis;
+    axisY->setTitleText("Channel");
     axisY->setLabelFormat("%.0f");
     axisY->setGridLineVisible(m_showGrid);
     axisY->setMinorGridLineVisible(false);
@@ -184,7 +184,7 @@ void EEGChartView::updateChart() {
         if (startSample <= endSample) {
             // Downsample for performance
             int step = qMax(1, (endSample - startSample) / 2000);
-            double offset = i * m_offsetScale;
+            double offset = (m_visibleChannels.size() - 1 - i) * m_offsetScale;
             
             for (int s = startSample; s <= endSample; s += step) {
                 // Extra bounds check
@@ -212,7 +212,15 @@ void EEGChartView::updateChart() {
     // Calculate Y-axis range based on visible channels
     if (!m_visibleChannels.isEmpty()) {
         double yMin = 0;
-        double yMax = m_visibleChannels.size() * m_offsetScale;
+        double yMax = (m_visibleChannels.size() - 1) * m_offsetScale;
+        // put each channel's name at its trace
+        if (QCategoryAxis *cat = qobject_cast<QCategoryAxis*>(axisY)) {
+            for (const QString &l : cat->categoriesLabels()) cat->remove(l);
+            cat->setStartValue(yMin - m_offsetScale * 0.5);
+            for (int i = m_visibleChannels.size() - 1; i >= 0; --i)
+                if (m_visibleChannels[i] < m_eegData->channelCount())
+                    cat->append(m_eegData->channel(m_visibleChannels[i]).label, (m_visibleChannels.size() - i - 0.5) * m_offsetScale);
+        }
         axisY->setRange(yMin - m_offsetScale * 0.5, yMax + m_offsetScale * 0.5);
     }
     

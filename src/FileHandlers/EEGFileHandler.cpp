@@ -8,6 +8,7 @@
 #include <QDataStream>     
 #include <QString>
 #include <QSysInfo>
+#include <QRegularExpression>
 #include <cmath>
 #include <algorithm> 
 #include <numeric>
@@ -77,103 +78,57 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
         return false;
     }
     
-    // ===== READ SIGNAL HEADERS =====
-    QVector<QString> labels(numSignals);
-    QVector<int> samplesPerRecord(numSignals);
-    
-    // Labels (16 chars each)
-    for (int i = 0; i < numSignals; ++i) {
-        char label[17] = {0};
-        if (stream.readRawData(label, 16) != 16) {
-            qWarning() << "Failed to read label for signal" << i;
-            file.close();
-            return false;
-        }
-        labels[i] = QString::fromLatin1(label, 16).trimmed();
-    }
-    
-    // Skip transducer type (80 chars per signal)
-    stream.skipRawData(80 * numSignals);
-    
-    // Skip physical dimension (8 chars per signal) - e.g., "uV", "V"
-    stream.skipRawData(8 * numSignals);
-    
-    // Read physical/digital min/max values
-    QVector<double> physMin(numSignals);
-    QVector<double> physMax(numSignals);
-    QVector<double> digMin(numSignals);
-    QVector<double> digMax(numSignals);
-    
-    for (int i = 0; i < numSignals; ++i) {
-        char physMinStr[9] = {0};
-        char physMaxStr[9] = {0};
-        char digMinStr[9] = {0};
-        char digMaxStr[9] = {0};
-        
-        if (stream.readRawData(physMinStr, 8) != 8 ||
-            stream.readRawData(physMaxStr, 8) != 8 ||
-            stream.readRawData(digMinStr, 8) != 8 ||
-            stream.readRawData(digMaxStr, 8) != 8) {
-            qWarning() << "Failed to read min/max values for signal" << i;
-            file.close();
-            return false;
-        }
-        
-        QString physMinQStr = QString::fromLatin1(physMinStr, 8).trimmed();
-        QString physMaxQStr = QString::fromLatin1(physMaxStr, 8).trimmed();
-        QString digMinQStr = QString::fromLatin1(digMinStr, 8).trimmed();
-        QString digMaxQStr = QString::fromLatin1(digMaxStr, 8).trimmed();
-        
-        physMin[i] = physMinQStr.toDouble(&ok);
-        if (!ok) physMin[i] = -500.0;
-        
-        physMax[i] = physMaxQStr.toDouble(&ok);
-        if (!ok) physMax[i] = 500.0;
-        
-        digMin[i] = digMinQStr.toDouble(&ok);
-        if (!ok) digMin[i] = -32768.0;
-        
-        digMax[i] = digMaxQStr.toDouble(&ok);
-        if (!ok) digMax[i] = 32767.0;
-        
-        // Debug check for corrupted values
-        if (qAbs(physMax[i] - physMin[i]) < 0.1 || qAbs(digMax[i] - digMin[i]) < 0.1) {
-            qWarning() << "WARNING: Corrupted calibration values for signal" << i << labels[i]
-                       << "phys:" << physMin[i] << "to" << physMax[i]
-                       << "dig:" << digMin[i] << "to" << digMax[i];
-        }
-    }
-    
-    // Skip prefiltering (80 chars per signal)
-    stream.skipRawData(80 * numSignals);
-    
-    // Skip reserved (32 chars per signal)
-    stream.skipRawData(32 * numSignals);
-    
-    // Read samples per data record
-    for (int i = 0; i < numSignals; ++i) {
-        char samplesStr[9] = {0};
-        if (stream.readRawData(samplesStr, 8) != 8) {
-            qWarning() << "Failed to read samples per record for signal" << i;
-            file.close();
-            return false;
-        }
-        samplesPerRecord[i] = QString(samplesStr).trimmed().toInt(&ok);
-        if (!ok) samplesPerRecord[i] = 1;
-    }
-    
-    // Read duration of data record
-    char durationStr[9] = {0};
-    stream.readRawData(durationStr, 8);
-    double recordDuration = QString::fromLatin1(durationStr, 8).trimmed().toDouble(&ok);
+    // Record duration is in the main header (bytes 244-251)
+    double recordDuration = QString::fromLatin1(header + 244, 8).trimmed().toDouble(&ok);
     if (!ok || recordDuration <= 0) {
-        recordDuration = 1.0; // Default
+        recordDuration = 1.0;
     }
-    
-    for (int i = 0; i < qMin(8, numSignals); ++i) {
-        double samplingRate = samplesPerRecord[i] / recordDuration;
+
+    // ===== READ SIGNAL HEADERS =====
+    // Each field is stored for all signals before the next field starts.
+    bool headerOk = true;
+    auto readField = [&](int width) {
+        QVector<QString> values(numSignals);
+        QByteArray buf(width, ' ');
+        for (int i = 0; i < numSignals; ++i) {
+            if (stream.readRawData(buf.data(), width) != width) headerOk = false;
+            values[i] = QString::fromLatin1(buf).trimmed();
+        }
+        return values;
+    };
+
+    QVector<QString> labels = readField(16);
+    readField(80); // transducer type
+    QVector<QString> units = readField(8);
+    QVector<QString> physMinStr = readField(8);
+    QVector<QString> physMaxStr = readField(8);
+    QVector<QString> digMinStr = readField(8);
+    QVector<QString> digMaxStr = readField(8);
+    readField(80); // prefiltering
+    QVector<QString> samplesStr = readField(8);
+    readField(32); // reserved
+
+    if (!headerOk) {
+        qWarning() << "Failed to read EDF signal headers";
+        file.close();
+        return false;
     }
-    
+
+    QVector<double> physMin(numSignals), physMax(numSignals), digMin(numSignals), digMax(numSignals);
+    QVector<int> samplesPerRecord(numSignals);
+    for (int i = 0; i < numSignals; ++i) {
+        physMin[i] = physMinStr[i].toDouble();
+        physMax[i] = physMaxStr[i].toDouble();
+        digMin[i] = digMinStr[i].toDouble();
+        digMax[i] = digMaxStr[i].toDouble();
+        samplesPerRecord[i] = samplesStr[i].toInt(&ok);
+        if (!ok || samplesPerRecord[i] < 0) {
+            qWarning() << "Invalid samples per record for signal" << i << labels[i];
+            file.close();
+            return false;
+        }
+    }
+
     // ===== READ DATA =====
     data.clear();
     
@@ -188,13 +143,16 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
     
     // Calculate bytes per record (2 bytes per sample in EDF)
     int bytesPerRecord = totalSamplesPerRecord * 2;
+    if (bytesPerRecord <= 0) {
+        qWarning() << "EDF has no samples per record";
+        file.close();
+        return false;
+    }
     
     // Calculate number of records from file size
     qint64 fileSize = file.size();
     qint64 dataSize = fileSize - headerEndPos;
     int numRecords = dataSize / bytesPerRecord;
-    
-    numRecords = qMin(numRecords, 10000);
     
     // Allocate raw data storage
     QVector<QVector<short>> rawData(numSignals);
@@ -240,8 +198,7 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
     
     
     // Convert raw data to EEG channels
-    int channelsToLoad = qMin(numSignals, 32); // Limit to 32 channels
-    for (int sig = 0; sig < channelsToLoad; ++sig) {
+    for (int sig = 0; sig < numSignals; ++sig) {
         // Skip annotation channels
         if (labels[sig].contains("EDF Annotations", Qt::CaseInsensitive) ||
             labels[sig].contains("Annotation", Qt::CaseInsensitive)) {
@@ -254,60 +211,21 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
         if (channel.label.isEmpty()) {
             channel.label = QString("CH%1").arg(sig + 1);
         }
-        channel.unit = "µV";
+        channel.unit = units[sig].isEmpty() ? QString("µV") : units[sig];
         
         // Calculate sampling rate
         channel.samplingRate = samplesPerRecord[sig] / recordDuration;
         
-        // ===== DYNAMIC SCALING SECTION =====
-        double scale, offset;
-        
-        if (qAbs(digMax[sig] - digMin[sig]) > 0.1 && qAbs(physMax[sig] - physMin[sig]) > 0.1) {
-            // 1. Use EDF calibration if valid
+        // EDF calibration: physical = (digital - digMin) * scale + physMin
+        double scale = 1.0, offset = 0.0;
+        if (digMax[sig] != digMin[sig]) {
             scale = (physMax[sig] - physMin[sig]) / (digMax[sig] - digMin[sig]);
             offset = physMin[sig] - digMin[sig] * scale;
-        } 
-        else if (!rawData[sig].empty() && rawData[sig].size() > 10) {
-            // 2. Dynamic scaling based on data statistics
-            short minVal = *std::min_element(rawData[sig].begin(), rawData[sig].end());
-            short maxVal = *std::max_element(rawData[sig].begin(), rawData[sig].end());
-            double range = maxVal - minVal;
-            
-            if (range > 0.1) {
-                // Calculate mean for centering
-                double sum = 0.0;
-                for (short val : rawData[sig]) {
-                    sum += val;
-                }
-                double mean = sum / rawData[sig].size();
-                
-                // Smart scaling logic:
-                if (range < 100) {  // Already in good µV range
-                    scale = 1.0;
-                    offset = 0.0;
-                }
-                else if (range > 30000) {  // Full 16-bit range
-                    scale = 200.0 / 65536.0;  // Map to ±100µV
-                    offset = -mean * scale;
-                }
-                else {  // Custom scaling - normalize to reasonable range
-                    // Scale to ±50µV range (adjustable)
-                    double targetRange = 100.0;  // ±50µV
-                    scale = targetRange / range;
-                    offset = -mean * scale;
-                }
-            } else {
-                // Very small range
-                scale = 1.0;
-                offset = 0.0;
-            }
-        } 
-        else {
-            // 3. Ultimate fallback
-            scale = 1.0;
-            offset = 0.0;
         }
-        // ===== END DYNAMIC SCALING =====
+        channel.physicalMin = physMin[sig];
+        channel.physicalMax = physMax[sig];
+        channel.digitalMin = digMin[sig];
+        channel.digitalMax = digMax[sig];
         
         // Convert samples
         int numSamples = rawData[sig].size();
@@ -405,6 +323,15 @@ static bool loadCSV(const QString &filePath, EEGData &data) {
         }
     }
     
+    // Sampling rate from the time column if there is one (as written by saveCSV)
+    double samplingRate = 250.0;
+    if (headers[0].trimmed().startsWith("Time", Qt::CaseInsensitive) && lines.size() > 2) {
+        QRegularExpression sep("[,;\t]");
+        double t0 = lines[1].split(sep).first().toDouble();
+        double t1 = lines.last().split(sep).first().toDouble();
+        if (t1 > t0) samplingRate = (lines.size() - 2) / (t1 - t0);
+    }
+    
     // Create EEG channels
     for (int i = 0; i < numChannels; ++i) {
         EEGChannel channel;
@@ -413,7 +340,7 @@ static bool loadCSV(const QString &filePath, EEGData &data) {
             channel.label = QString("Channel_%1").arg(i + 1);
         }
         channel.unit = "uV";
-        channel.samplingRate = 250.0;
+        channel.samplingRate = samplingRate;
         channel.data = channelData[i];
         
         data.addChannel(channel);
@@ -465,8 +392,72 @@ static bool saveEDF(const QString &filePath, const EEGData &data) {
     QString numSignalsStr = QString::number(numSignals);
     memcpy(header.data() + 252, numSignalsStr.leftJustified(4, ' ').toLatin1().constData(), 4);
     
+    // Data records of 1 second each
+    QVector<int> spr(numSignals);
+    int numRecords = 0;
+    for (int i = 0; i < numSignals; ++i) {
+        spr[i] = qMax(1, qRound(data.channel(i).samplingRate));
+        numRecords = qMax(numRecords, (data.channel(i).data.size() + spr[i] - 1) / spr[i]);
+    }
+    auto field = [](const QString &s, int width) { return s.left(width).leftJustified(width, ' ').toLatin1(); };
+    auto num8 = [](double v) {
+        for (int p = 8; p > 1; --p) {
+            QString s = QString::number(v, 'g', p);
+            if (s.size() <= 8) return s;
+        }
+        return QString::number(v, 'g', 1);
+    };
+    memcpy(header.data() + 184, field(QString::number(256 * (numSignals + 1)), 8).constData(), 8);
+    memcpy(header.data() + 236, field(QString::number(numRecords), 8).constData(), 8);
+    memcpy(header.data() + 244, field("1", 8).constData(), 8);
+    
     // Write header
     file.write(header);
+    
+    // Signal headers; physical range comes from the data so nothing is clipped
+    QVector<double> physMin(numSignals), physMax(numSignals);
+    QVector<QStringList> fields(10);
+    for (int i = 0; i < numSignals; ++i) {
+        const EEGChannel &ch = data.channel(i);
+        double mn = -1.0, mx = 1.0;
+        if (!ch.data.isEmpty()) {
+            mn = *std::min_element(ch.data.begin(), ch.data.end());
+            mx = *std::max_element(ch.data.begin(), ch.data.end());
+        }
+        if (mx <= mn) { mn -= 1.0; mx += 1.0; }
+        physMin[i] = num8(mn).toDouble();
+        physMax[i] = num8(mx).toDouble();
+        QString unit = ch.unit.isEmpty() ? QString("uV") : ch.unit;
+        fields[0] << ch.label;
+        fields[1] << "";
+        fields[2] << unit.replace(QString::fromUtf8("µ"), "u");
+        fields[3] << num8(mn);
+        fields[4] << num8(mx);
+        fields[5] << "-32768";
+        fields[6] << "32767";
+        fields[7] << "";
+        fields[8] << QString::number(spr[i]);
+        fields[9] << "";
+    }
+    const int widths[10] = {16, 80, 8, 8, 8, 8, 8, 80, 8, 32};
+    for (int f = 0; f < 10; ++f) {
+        for (const QString &v : fields[f]) file.write(field(v, widths[f]));
+    }
+    
+    // Data records: 16-bit little-endian samples, last record padded with zeros
+    QDataStream out(&file);
+    out.setByteOrder(QDataStream::LittleEndian);
+    for (int r = 0; r < numRecords; ++r) {
+        for (int i = 0; i < numSignals; ++i) {
+            const QVector<double> &d = data.channel(i).data;
+            double scale = (physMax[i] - physMin[i]) / 65535.0;
+            for (int k = 0; k < spr[i]; ++k) {
+                int idx = r * spr[i] + k;
+                double v = idx < d.size() ? d[idx] : 0.0;
+                out << qint16(qBound(-32768.0, std::round((v - physMin[i]) / scale) - 32768.0, 32767.0));
+            }
+        }
+    }
     
     file.close();
     return true;

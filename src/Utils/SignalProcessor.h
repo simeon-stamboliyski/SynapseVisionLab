@@ -58,7 +58,7 @@ public:
             return;
         }
         
-        filter.setup(fs, lowCut, highCut);
+        filter.setup(fs, (lowCut + highCut) / 2.0, highCut - lowCut);
         
         lastSamplingRate = fs;
         lastLowCut = lowCut;
@@ -66,6 +66,7 @@ public:
     }
     
     void apply(QVector<double> &data) {
+        filter.reset();
         for (auto &sample : data) {
             sample = filter.filter(sample);
         }
@@ -101,7 +102,7 @@ inline void notchFilter(QVector<double> &data, double samplingRate, double notch
     if (data.size() < 4 || samplingRate <= 0) return;
     
     double w0 = 2.0 * M_PI * notchFreq / samplingRate;
-    double alpha = sin(w0) / 2.0;
+    double alpha = std::tan(w0 / (2.0 * 30.0));  // Q = 30, narrow notch
     double b0 = 1.0;
     double b1 = -2.0 * cos(w0);
     double b2 = 1.0;
@@ -219,7 +220,7 @@ inline void applyAverageReference(QVector<QVector<double>> &allChannelData) {
 
 inline int findChannelIndex(const QVector<QString> &labels, const QString &name) {
     for (int i = 0; i < labels.size(); ++i) {
-        if (labels[i].contains(name, Qt::CaseInsensitive)) {
+        if (labels[i].trimmed().remove('.').compare(name, Qt::CaseInsensitive) == 0) {
             return i;
         }
     }
@@ -227,7 +228,7 @@ inline int findChannelIndex(const QVector<QString> &labels, const QString &name)
 }
 
 inline void applyBipolarMontage(QVector<QVector<double>> &allChannelData,
-                                const QVector<QString> &channelLabels) {
+                                QVector<QString> &channelLabels) {
     if (allChannelData.size() < 2) {
         qWarning() << "Bipolar Montage: Need at least 2 channels, have" << allChannelData.size();
         return;
@@ -237,44 +238,16 @@ inline void applyBipolarMontage(QVector<QVector<double>> &allChannelData,
     
     QVector<QPair<int, int>> pairs;
     
-    // Pair adjacent channels by numeric suffix
-    QMap<QString, QVector<int>> channelGroups;
-    
-    for (int i = 0; i < channelLabels.size(); ++i) {
-        QString label = channelLabels[i];
-        
-        // Extract base name (remove numbers)
-        QString baseName = label;
-        while (!baseName.isEmpty() && baseName.back().isDigit()) {
-            baseName.chop(1);
-        }
-        
-        channelGroups[baseName].append(i);
-    }
-    
-    // Pair channels within the same group (e.g., F3 with F4, C3 with C4)
-    for (const auto &group : channelGroups) {
-        const QVector<int> &indices = group;
-        
-        // Pair odd/even numbered channels
-        QVector<int> left, right;
-        for (int idx : indices) {
-            QString label = channelLabels[idx];
-            if (label.contains('3') || label.contains('1') || label.contains('5') || 
-                label.contains('7') || label.contains('9')) {
-                left.append(idx);
-            } else if (label.contains('4') || label.contains('2') || label.contains('6') || 
-                      label.contains('8') || label.contains('0')) {
-                right.append(idx);
-            }
-        }
-        
-        // Pair left and right channels
-        for (int i = 0; i < qMin(left.size(), right.size()); ++i) {
-            pairs.append({left[i], right[i]});
-            qDebug() << "Created bipolar pair:" << channelLabels[left[i]] 
-                     << "-" << channelLabels[right[i]];
-        }
+    // Standard longitudinal (double banana) pairs, old names T3/T4/T5/T6 included
+    const char *standardPairs[][2] = {
+        {"Fp1","F7"},{"F7","T7"},{"T7","P7"},{"P7","O1"},{"F7","T3"},{"T3","T5"},{"T5","O1"},
+        {"Fp2","F8"},{"F8","T8"},{"T8","P8"},{"P8","O2"},{"F8","T4"},{"T4","T6"},{"T6","O2"},
+        {"Fp1","F3"},{"F3","C3"},{"C3","P3"},{"P3","O1"},{"Fp2","F4"},{"F4","C4"},{"C4","P4"},{"P4","O2"},
+        {"Fz","Cz"},{"Cz","Pz"}};
+    for (const auto &sp : standardPairs) {
+        int a = findChannelIndex(channelLabels, sp[0]);
+        int b = findChannelIndex(channelLabels, sp[1]);
+        if (a >= 0 && b >= 0) pairs.append({a, b});
     }
     
     if (pairs.isEmpty()) {
@@ -293,6 +266,7 @@ inline void applyBipolarMontage(QVector<QVector<double>> &allChannelData,
     
     // Calculate bipolar channels
     QVector<QVector<double>> bipolarData;
+    QVector<QString> bipolarLabels;
     int numSamples = allChannelData[0].size();
     
     for (const auto &pair : pairs) {
@@ -316,18 +290,47 @@ inline void applyBipolarMontage(QVector<QVector<double>> &allChannelData,
         
         if (hasValidData) {
             bipolarData.append(diff);
+            bipolarLabels.append(channelLabels[idx1].trimmed().remove('.') + "-" + channelLabels[idx2].trimmed().remove('.'));
         }
     }
     
     if (!bipolarData.isEmpty()) {
         allChannelData = bipolarData;
+        channelLabels = bipolarLabels;
         qDebug() << "Bipolar montage created" << bipolarData.size() << "channels";
     } else {
         qWarning() << "Bipolar Montage: No valid bipolar data generated";
     }
 }
 
-inline void applyLaplacianMontage(QVector<QVector<double>> &allChannelData) {
+struct ElectrodePos { const char *name; double x, y, z; };
+
+// Standard 10-20 / 10-10 electrode positions in cm (from MNE standard_1020)
+inline const ElectrodePos *electrodePosition(const QString &label) {
+    static const ElectrodePos table[] = {
+        {"FP1",-2.9,8.4,-0.7},{"FPZ",0.0,8.8,-0.2},{"FP2",3.0,8.5,-0.7},{"AF9",-4.9,6.4,-4.8},{"AF7",-5.5,6.9,-1.1},{"AF5",-4.5,7.3,0.6},
+        {"AF3",-3.4,7.7,2.1},{"AF1",-1.8,8.0,3.3},{"AFZ",0.0,8.1,3.5},{"AF2",2.0,8.0,3.3},{"AF4",3.6,7.8,2.2},{"AF6",4.7,7.4,0.6},
+        {"AF8",5.6,7.0,-1.1},{"AF10",5.0,6.4,-4.8},{"F9",-7.0,4.2,-5.0},{"F7",-7.0,4.2,-1.1},{"F5",-6.4,4.8,1.7},{"F3",-5.0,5.3,4.2},
+        {"F1",-2.7,5.7,6.0},{"FZ",0.0,5.9,6.6},{"F2",3.0,5.8,6.0},{"F4",5.2,5.4,4.1},{"F6",6.8,5.0,1.6},{"F8",7.3,4.4,-1.2},
+        {"F10",7.2,4.2,-5.0},{"FT9",-8.4,1.5,-5.0},{"FT7",-8.1,1.4,-1.1},{"FC5",-7.7,1.9,2.4},{"FC3",-6.0,2.3,5.6},{"FC1",-3.4,2.6,8.0},
+        {"FCZ",0.0,2.7,8.9},{"FC2",3.5,2.6,7.9},{"FC4",6.2,2.4,5.6},{"FC6",8.0,2.0,2.4},{"FT8",8.2,1.5,-1.1},{"FT10",8.4,1.4,-5.1},
+        {"T9",-8.6,-1.6,-4.8},{"T7",-8.4,-1.6,-0.9},{"C5",-8.0,-1.4,2.9},{"C3",-6.5,-1.2,6.4},{"C1",-3.6,-1.0,9.0},{"CZ",0.0,-0.9,10.0},
+        {"C2",3.8,-1.0,8.8},{"C4",6.7,-1.1,6.4},{"C6",8.3,-1.3,2.9},{"T8",8.5,-1.5,-0.9},{"T10",8.6,-1.6,-4.8},{"TP9",-8.6,-4.7,-4.6},
+        {"TP7",-8.5,-4.6,-0.7},{"CP5",-8.0,-4.7,3.1},{"CP3",-6.4,-4.7,6.6},{"CP1",-3.6,-4.7,9.1},{"CPZ",0.0,-4.7,9.9},{"CP2",3.8,-4.7,9.1},
+        {"CP4",6.7,-4.7,6.6},{"CP6",8.3,-4.6,3.1},{"TP8",8.6,-4.6,-0.7},{"TP10",8.6,-4.7,-4.6},{"P9",-7.3,-7.4,-4.1},{"P7",-7.2,-7.3,-0.2},
+        {"P5",-6.7,-7.6,2.8},{"P3",-5.3,-7.9,5.6},{"P1",-2.9,-8.1,7.5},{"PZ",0.0,-8.1,8.3},{"P2",3.2,-8.0,7.7},{"P4",5.6,-7.9,5.7},
+        {"P6",6.8,-7.6,2.8},{"P8",7.3,-7.3,-0.3},{"P10",7.4,-7.4,-4.1},{"PO9",-5.5,-9.8,-3.5},{"PO7",-5.5,-9.8,0.3},{"PO5",-4.8,-9.9,2.2},
+        {"PO3",-3.7,-10.1,3.7},{"PO1",-1.9,-10.2,4.7},{"POZ",0.0,-10.2,5.1},{"PO2",2.0,-10.2,4.6},{"PO4",3.7,-10.1,3.6},{"PO6",5.0,-9.9,2.2},
+        {"PO8",5.6,-9.8,0.3},{"PO10",5.5,-9.8,-3.6},{"O1",-2.9,-11.2,0.9},{"OZ",0.0,-11.5,1.5},{"O2",3.0,-11.2,0.9},{"O9",-3.0,-11.5,-2.9},
+        {"IZ",0.0,-11.9,-2.3},{"O10",3.0,-11.4,-2.9},{"T3",-8.4,-1.6,-0.9},{"T5",-7.2,-7.3,-0.2},{"T4",8.5,-1.5,-0.9},{"T6",7.3,-7.3,-0.3}};
+    for (const auto &p : table) {
+        if (label.trimmed().remove('.').compare(p.name, Qt::CaseInsensitive) == 0) return &p;
+    }
+    return nullptr;
+}
+
+inline void applyLaplacianMontage(QVector<QVector<double>> &allChannelData,
+                                  const QVector<QString> &channelLabels) {
     if (allChannelData.size() < 3) {
         qWarning() << "Laplacian Montage: Need at least 3 channels, have" << allChannelData.size();
         return;
@@ -347,23 +350,27 @@ inline void applyLaplacianMontage(QVector<QVector<double>> &allChannelData) {
     int numSamples = allChannelData[0].size();
     int nanCount = 0;
     
+    // Neighbors are the 4 closest electrodes on the head (Hjorth Laplacian)
+    QVector<QVector<int>> neighbors(numChannels);
+    for (int ch = 0; ch < numChannels; ++ch) {
+        const ElectrodePos *p = electrodePosition(channelLabels.value(ch));
+        if (!p) continue;
+        QVector<QPair<double, int>> dist;
+        for (int j = 0; j < numChannels; ++j) {
+            const ElectrodePos *q = electrodePosition(channelLabels.value(j));
+            if (j != ch && q) dist.append({std::pow(p->x - q->x, 2) + std::pow(p->y - q->y, 2) + std::pow(p->z - q->z, 2), j});
+        }
+        std::sort(dist.begin(), dist.end());
+        for (int k = 0; k < qMin(4, dist.size()); ++k) neighbors[ch].append(dist[k].second);
+    }
+    
     for (int s = 0; s < numSamples; ++s) {
         for (int ch = 0; ch < numChannels; ++ch) {
             double neighborSum = 0.0;
             int neighborCount = 0;
             
-            // Check left neighbor
-            if (ch > 0) {
-                double val = allChannelData[ch-1][s];
-                if (std::isfinite(val)) {
-                    neighborSum += val;
-                    neighborCount++;
-                }
-            }
-            
-            // Check right neighbor
-            if (ch < numChannels - 1) {
-                double val = allChannelData[ch+1][s];
+            for (int nb : neighbors[ch]) {
+                double val = allChannelData[nb][s];
                 if (std::isfinite(val)) {
                     neighborSum += val;
                     neighborCount++;
@@ -409,7 +416,7 @@ enum MontageType {
 };
 
 inline void applyMontage(QVector<QVector<double>> &allChannelData, 
-                        const QVector<QString> &channelLabels,
+                        QVector<QString> &channelLabels,
                         MontageType montage) {
     if (allChannelData.isEmpty()) {
         qWarning() << "Montage: No data";
@@ -435,7 +442,7 @@ inline void applyMontage(QVector<QVector<double>> &allChannelData,
             applyBipolarMontage(allChannelData, channelLabels);
             break;
         case MontageLaplacian:
-            applyLaplacianMontage(allChannelData);
+            applyLaplacianMontage(allChannelData, channelLabels);
             break;
         default:
             qWarning() << "Unknown montage type";
@@ -472,7 +479,9 @@ inline QVector<double> powerSpectrum(const QVector<double> &data, double samplin
     for (int i = 0; i <= N/2; ++i) {
         double real = out[i][0];
         double imag = out[i][1];
-        spectrum[i] = std::sqrt(real*real + imag*imag) / N;
+        // one-sided: double every bin except 0 Hz and Nyquist
+        double side = (i == 0 || 2 * i == N) ? 1.0 : 2.0;
+        spectrum[i] = side * std::sqrt(real*real + imag*imag) / N;
     }
     
     fftw_destroy_plan(p);
@@ -496,11 +505,11 @@ inline BandPower calculateBandPower(const QVector<double> &data, double sampling
     auto spectrum = powerSpectrum(data, samplingRate);
     if (spectrum.isEmpty()) return power;
     
-    double freqResolution = samplingRate / (2.0 * spectrum.size());
+    double freqResolution = samplingRate / data.size();
     
     for (int i = 0; i < spectrum.size(); ++i) {
         double freq = i * freqResolution;
-        double p = spectrum[i] * spectrum[i];
+        double p = spectrum[i] * spectrum[i] / 2.0;
         
         if (freq >= 0.5 && freq < 4.0) power.delta += p;
         else if (freq >= 4.0 && freq < 8.0) power.theta += p;

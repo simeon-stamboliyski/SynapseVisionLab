@@ -589,6 +589,7 @@ void MainWindow::onFileOpen() {
     
     if (m_eegData->loadFromFile(filePath)) {
         m_currentFilePath = filePath;
+        updateStatusBar();
         m_chartView->selectAllChannels();
         m_chartView->updateChart();
         setWindowTitle(QString("EEG Data Processor - %1").arg(QFileInfo(filePath).fileName()));
@@ -686,6 +687,7 @@ void MainWindow::onFileSaveAs() {
     if (m_eegData->saveToFile(filePath)) {
         m_currentFilePath = filePath;
         setWindowTitle(QString("EEG Data Processor - %1").arg(QFileInfo(filePath).fileName()));
+        updateStatusBar();
         QMessageBox::information(this, "Success", "Data saved to:\n" + filePath);
     } else {
         QMessageBox::warning(this, "Error", "Failed to save file");
@@ -1029,7 +1031,7 @@ void MainWindow::showPowerSpectrum(int channelIndex, int windowSizeIndex) {
         QLineSeries *series = new QLineSeries();
         series->setName(channel.label);
         
-        double freqResolution = channel.samplingRate / (2.0 * spectrum.size());
+        double freqResolution = channel.samplingRate / windowData.size();
         for (int i = 0; i < spectrum.size(); ++i) {
             double freq = i * freqResolution;
             series->append(freq, spectrum[i]);
@@ -1082,7 +1084,7 @@ void MainWindow::showPowerSpectrum(int channelIndex, int windowSizeIndex) {
         series->setName("Average Spectrum");
         
         double samplingRate = m_eegData->channel(0).samplingRate;
-        double freqResolution = samplingRate / (2.0 * avgSpectrum.size());
+        double freqResolution = samplingRate / std::min(windowSize, m_eegData->channel(0).data.size());
         for (int i = 0; i < avgSpectrum.size(); ++i) {
             double freq = i * freqResolution;
             series->append(freq, avgSpectrum[i]);
@@ -1235,7 +1237,8 @@ void MainWindow::showSpectrogram(int channelIndex) {
         for (int freq = 0; freq < numFreqBins; ++freq) {
             double real = out[freq][0];
             double imag = out[freq][1];
-            double power = (real * real + imag * imag) / (windowSum * windowSum);
+            double side = (freq == 0 || freq == windowSize / 2) ? 1.0 : 2.0;  // one-sided
+            double power = side * (real * real + imag * imag) / (windowSum * windowSum);
             spectrogramData[win * numFreqBins + freq] = (power > 1e-10) ? 10.0 * log10(power) : -100.0;
         }
     }
@@ -1267,7 +1270,7 @@ void MainWindow::showSpectrogram(int channelIndex) {
     // Create color map (heatmap)
     QCPColorMap *colorMap = new QCPColorMap(customPlot->xAxis, customPlot->yAxis);
     colorMap->data()->setSize(numWindows, numFreqBins); // width = time, height = frequency
-    colorMap->data()->setRange(QCPRange(0, numWindows * hopSize / samplingRate),
+    colorMap->data()->setRange(QCPRange(windowSize / 2.0 / samplingRate, ((numWindows - 1) * hopSize + windowSize / 2.0) / samplingRate),
                                QCPRange(0, samplingRate / 2.0));
 
     // Fill data

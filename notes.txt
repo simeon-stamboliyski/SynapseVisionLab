@@ -6,15 +6,41 @@ make && /opt/homebrew/opt/qt@5/bin/macdeployqt SynapseVisionLab.app && codesign 
 
 ---------------------------------------------------------------------------------
 
-when you want to compile the application into a windows exe use this in the terminal:
+when you want to compile the application into a windows exe (cross-build on the mac with mingw) use this in the terminal:
 
 mkdir build-windows && cd build-windows
 cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-windows-x86_64.cmake
 make
 
+note: the exe still needs the Qt, FFTW and iir DLLs copied next to it before it runs on a windows pc (not set up yet)
+
 ---------------------------------------------------------------------------------
 
-run from terminal command:
+when you want to compile the application on linux (ubuntu 24.04) use this in the terminal:
+
+sudo apt install build-essential cmake git qtbase5-dev libqt5charts5-dev libfftw3-dev libeigen3-dev
+git clone --depth 1 --branch 1.9.5 https://github.com/berndporr/iir1 && cd iir1
+cmake -B build -DIIR1_BUILD_TESTING=OFF && cmake --build build && sudo cmake --install build && sudo ldconfig && cd ..
+mkdir build && cd build
+cmake .. && make
+./SynapseVisionLab
+
+---------------------------------------------------------------------------------
+
+when you want to build and run the docker image use this in the terminal (from the project folder):
+
+docker build -t synapsevisionlab .
+docker run --rm -p 6080:6080 -v ~/Downloads:/data synapsevisionlab
+then open http://localhost:6080/vnc.html and press Connect (your files are in /data)
+
+build for both intel/amd and apple silicon/arm and push to a registry (replace youruser):
+
+docker buildx create --use
+docker buildx build --platform linux/amd64,linux/arm64 -t youruser/synapsevisionlab:latest --push .
+
+---------------------------------------------------------------------------------
+
+run the mac app from terminal command (from the build folder):
 
 ./SynapseVisionLab.app/Contents/MacOS/SynapseVisionLab
 
@@ -22,10 +48,25 @@ run from terminal command:
 
 Plans for the app:
 
+Suggested order: events and epochs, then more file formats, then automatic artifact cleaning, then guided pipelines. Everything else builds on those.
+
+0. What will make the app lead the field
+Guided one-click pipelines - "clean my data", "ERP from these events", every step explained in plain words
+
+Automatic quality report - Bad channels, % of data rejected, signal quality score
+
+Time-frequency analysis - ERSP/ITC
+
+Real-time streaming - Live recordings through Lab Streaming Layer (LSL)
+
+AI assistant - Explains results and suggests next steps
+
 1. Advanced File Handling
 Batch processing - Load multiple files at once
 
 Recent files list - Quick access to recently opened files
+
+Import more formats - BDF, BrainVision, EEGLAB .set, FIF, XDF (more important than export)
 
 Export to multiple formats - MAT, EDF+, BrainVision, etc.
 
@@ -51,7 +92,7 @@ Color customization - User-selectable channel colors
 Grid customization - Adjustable grid spacing and appearance
 
 4. Signal Processing Enhancements
-ICA/PCA - Independent/Principal Component Analysis for artifact removal
+ICA/PCA - Independent/Principal Component Analysis for artifact removal, with automatic labeling of ICA components (eye, muscle, heart, brain, like ICLabel)
 
 Wavelet denoising - Wavelet-based noise reduction
 
@@ -74,6 +115,8 @@ Electrode pop detection
 
 Saturation/clipping detection
 
+Automatic artifact cleaning - ASR (Artifact Subspace Reconstruction)
+
 Artifact rejection - Remove or interpolate bad segments
 
 Artifact marking - Visually mark artifacts in the chart
@@ -86,7 +129,7 @@ Connectivity measures - Coherence, correlation between channels
 Export statistics - CSV export of all measurements
 
 7. Scripting/ Automation
-MATLAB-like scripting - Simple script editor for batch processing
+Python scripting - Simple script editor for batch processing (Python, like MNE users already use)
 
 Pipeline saving - Save and load processing pipelines
 
@@ -121,4 +164,5 @@ Compliance with standards - EDF+ compliance, BIDS format support
 
 Montage templates - Predefined montages for common setups (10-20 system)
 
-Impedance monitoring - Track electrode impedance over time
+Later:
+Impedance monitoring - Track electrode impedance over time (needs live amplifier hardware, which the app doesn't connect to yet)
