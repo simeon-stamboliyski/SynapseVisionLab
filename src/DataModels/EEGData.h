@@ -24,6 +24,12 @@ struct EEGChannel {
     }
 };
 
+struct EEGEvent {
+    double onset = 0.0;    // seconds from start
+    double duration = 0.0;
+    QString label;
+};
+
 class EEGData : public QObject {
     Q_OBJECT
 
@@ -41,6 +47,7 @@ public:
         newData->m_patientInfo = this->m_patientInfo;
         newData->m_recordingInfo = this->m_recordingInfo;
         newData->m_startDateTime = this->m_startDateTime;
+        newData->m_events = this->m_events;
         
         // Deep copy channels
         for (const EEGChannel &ch : m_channels) {
@@ -66,6 +73,7 @@ public:
         m_patientInfo = other->m_patientInfo;
         m_recordingInfo = other->m_recordingInfo;
         m_startDateTime = other->m_startDateTime;
+        m_events = other->m_events;
         
         for (const EEGChannel &ch : other->m_channels) {
             EEGChannel newChannel;
@@ -103,6 +111,13 @@ public:
     const EEGChannel& channel(int index) const { return m_channels[index]; }
     
     int channelCount() const { return m_channels.size(); }
+    const QVector<EEGEvent>& events() const { return m_events; }
+    void addEvent(const EEGEvent &event, bool notify = false) {
+        m_events.append(event);
+        if (notify) emit eventsChanged();
+    }
+    void removeEvent(int index) { m_events.remove(index); emit eventsChanged(); }
+    void updateEvent(int index, const EEGEvent &event) { m_events[index] = event; emit eventsChanged(); }
     bool isEmpty() const { return m_channels.isEmpty(); }
     
     double maxSamplingRate() const;
@@ -161,6 +176,7 @@ signals:
     void channelAdded(int index);
     void channelRemoved(int index);
     void channelCountChanged(int newCount);
+    void eventsChanged();
 
 private:
     QVector<EEGChannel> m_channels;
@@ -168,4 +184,5 @@ private:
     QString m_recordingInfo;
     QDateTime m_startDateTime;
     QString m_fileName;
+    QVector<EEGEvent> m_events;
 };

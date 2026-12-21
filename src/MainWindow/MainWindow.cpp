@@ -1,5 +1,8 @@
 #include "MainWindow.h"
 #include "../NotchPreviewDialog/NotchPreviewDialog.h"
+#include "../Core/Steps.h"
+#include "../EventTable/EventTable.h"
+#include "../EpochDialog/EpochDialog.h"
 #include "qcustomplot.h"
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -197,6 +200,7 @@ void MainWindow::createMenus() {
     // Tools menu
     QMenu *toolsMenu = menuBar()->addMenu("&Tools");
     toolsMenu->addAction(m_actStatistics);
+    toolsMenu->addAction("&Epochs / ERP...", this, [this] { EpochDialog(m_eegData, this).exec(); });
 }
 
 void MainWindow::createToolBars() {
@@ -537,6 +541,17 @@ void MainWindow::createDockWidgets() {
     // Set the scroll area as the dock widget's widget
     m_processingDock->setWidget(scrollArea);
     addDockWidget(Qt::RightDockWidgetArea, m_processingDock);
+
+    QDockWidget *eventDock = new QDockWidget("Events", this);
+    EventTable *eventTable = new EventTable(m_eegData, eventDock);
+    eventDock->setWidget(eventTable);
+    addDockWidget(Qt::LeftDockWidgetArea, eventDock);
+    connect(eventTable, &EventTable::eventClicked, this, [this](double t) {
+        m_chartView->setTimeRange(qMax(0.0, t - 1.0), m_chartView->currentDuration());
+    });
+    connect(eventTable, &EventTable::addRequested, this, [this] {
+        m_eegData->addEvent({m_chartView->currentStartTime(), 0.0, "New event"}, true);
+    });
 }
 
 void MainWindow::createCentralWidget() {
@@ -704,7 +719,7 @@ void MainWindow::onFilterApply() {
         return;
     }
     
-    m_eegData->applyFilter(channel, lowCut, highCut);
+    BandpassStep(lowCut, highCut).apply(*m_eegData, {channel});
     m_chartView->updateChart();
 }
 
@@ -717,7 +732,7 @@ void MainWindow::onGainApply() {
         return;
     }
     
-    m_eegData->applyGain(channel, gain);
+    GainStep(gain).apply(*m_eegData, {channel});
     m_chartView->updateChart();
 }
 
@@ -730,7 +745,7 @@ void MainWindow::onOffsetApply() {
         return;
     }
     
-    m_eegData->applyOffset(channel, offset);
+    OffsetStep(offset).apply(*m_eegData, {channel});
     m_chartView->updateChart();
 }
 
@@ -742,7 +757,7 @@ void MainWindow::onNormalizeApply() {
         return;
     }
     
-    m_eegData->normalizeChannel(channel);
+    NormalizeStep().apply(*m_eegData, {channel});
     m_chartView->updateChart();
 }
 
@@ -754,7 +769,7 @@ void MainWindow::onDCRemoveApply() {
         return;
     }
     
-    m_eegData->removeDC(channel);
+    RemoveDCStep().apply(*m_eegData, {channel});
     m_chartView->updateChart();
 }
 
@@ -785,12 +800,14 @@ void MainWindow::onNotchFilterApply() {
         m_progressBar->setValue((i + 1) * 50 / m_eegData->channelCount());
     }
     
+    for (const EEGEvent &ev : m_eegData->events()) filteredData->addEvent(ev);
+    
     int channel = m_channelSelectSpin->value();
     if (channel >= 0) {
-        filteredData->applyNotchFilter(channel, notchFreq);
+        NotchStep(notchFreq).apply(*filteredData, {channel});
     } else {
         for (int i = 0; i < filteredData->channelCount(); ++i) {
-            filteredData->applyNotchFilter(i, notchFreq);
+            NotchStep(notchFreq).apply(*filteredData, {i});
             m_progressBar->setValue(50 + (i + 1) * 50 / filteredData->channelCount());
             QCoreApplication::processEvents();
         }
@@ -816,13 +833,13 @@ void MainWindow::onMontageApply() {
     
     switch (montageIndex) {
     case 0:
-        m_eegData->applyMontage(SignalProcessor::MontageBipolar);
+        MontageStep(SignalProcessor::MontageBipolar).apply(*m_eegData, {});
         break;
     case 1:
-        m_eegData->applyMontage(SignalProcessor::MontageAverageReference);
+        MontageStep(SignalProcessor::MontageAverageReference).apply(*m_eegData, {});
         break;
     case 2:
-        m_eegData->applyMontage(SignalProcessor::MontageLaplacian);
+        MontageStep(SignalProcessor::MontageLaplacian).apply(*m_eegData, {});
         break;
     }
     

@@ -38,6 +38,7 @@ void EEGChartView::setEEGData(EEGData *data) {
     m_eegData = data;
     if (data) {
         connect(data, &EEGData::dataChanged, this, &EEGChartView::updateChart);
+        connect(data, &EEGData::eventsChanged, this, &EEGChartView::updateChart);
     }
     updateChart();
 }
@@ -206,6 +207,31 @@ void EEGChartView::updateChart() {
         series->attachAxis(axisY);
     }
     
+    // event markers: dashed line with the event name on top
+    double yTop = (m_visibleChannels.size() - 0.5) * m_offsetScale;
+    for (const EEGEvent &ev : m_eegData->events()) {
+        if (ev.onset < m_startTime || ev.onset > m_startTime + m_duration) continue;
+        QLineSeries *line = new QLineSeries();
+        line->setPen(QPen(Qt::darkRed, 1, Qt::DashLine));
+        line->append(ev.onset, -0.5 * m_offsetScale);
+        line->append(ev.onset, yTop);
+        QScatterSeries *tag = new QScatterSeries();
+        tag->setMarkerSize(1);
+        tag->setColor(Qt::transparent);
+        tag->setBorderColor(Qt::transparent);
+        tag->setPointLabelsFormat(ev.label);
+        tag->setPointLabelsColor(Qt::darkRed);
+        tag->setPointLabelsClipping(false);
+        tag->setPointLabelsVisible(true);
+        tag->append(ev.onset, yTop);
+        for (QXYSeries *s : {static_cast<QXYSeries*>(line), static_cast<QXYSeries*>(tag)}) {
+            m_series.append(s);
+            m_chart->addSeries(s);
+            s->attachAxis(axisX);
+            s->attachAxis(axisY);
+        }
+    }
+
     // Update axes ranges
     axisX->setRange(m_startTime, m_startTime + m_duration);
     

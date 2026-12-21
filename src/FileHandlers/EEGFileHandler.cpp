@@ -17,6 +17,21 @@ namespace EEGFileHandler {
 
 static bool loadEDF(const QString &filePath, EEGData &data);
 static bool loadCSV(const QString &filePath, EEGData &data);
+
+// EDF+ annotations: "+onset<21>duration<20>label<20><0>"
+static void readAnnotations(const QVector<short> &raw, EEGData &data) {
+    QByteArray bytes;
+    for (short s : raw) { bytes.append(char(s & 0xFF)); bytes.append(char((s >> 8) & 0xFF)); }
+    for (const QByteArray &tal : bytes.split('\0')) {
+        QList<QByteArray> parts = tal.split('\x14');
+        if (parts.size() < 2) continue;
+        QList<QByteArray> time = parts[0].split('\x15');
+        double onset = time[0].toDouble();
+        double duration = time.size() > 1 ? time[1].toDouble() : 0.0;
+        for (int i = 1; i < parts.size(); ++i)
+            if (!parts[i].isEmpty()) data.addEvent({onset, duration, QString::fromUtf8(parts[i])});
+    }
+}
 static bool saveEDF(const QString &filePath, const EEGData &data);
 static bool saveCSV(const QString &filePath, const EEGData &data);
 
@@ -203,6 +218,7 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
         if (labels[sig].contains("EDF Annotations", Qt::CaseInsensitive) ||
             labels[sig].contains("Annotation", Qt::CaseInsensitive)) {
             qDebug() << "Skipping annotation channel:" << sig << labels[sig];
+            readAnnotations(rawData[sig], data);
             continue;
         }
         

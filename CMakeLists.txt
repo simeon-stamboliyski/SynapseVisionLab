@@ -27,6 +27,8 @@ add_executable(SynapseVisionLab
     src/DataModels/EEGData.cpp
     src/FileHandlers/EEGFileHandler.cpp
     src/NotchPreviewDialog/NotchPreviewDialog.cpp 
+    src/EventTable/EventTable.cpp
+    src/EpochDialog/EpochDialog.cpp
 )
 
 # Force moc to use macOS version
@@ -47,6 +49,7 @@ target_include_directories(SynapseVisionLab PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FileHandlers
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Utils
     ${CMAKE_CURRENT_SOURCE_DIR}/src/NotchPreviewDialog
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 
 # Add platform-specific include directories

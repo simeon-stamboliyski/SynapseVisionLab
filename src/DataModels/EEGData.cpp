@@ -28,6 +28,7 @@ bool EEGData::saveToFile(const QString &filePath) {
 
 void EEGData::clear() {
     m_channels.clear();
+    m_events.clear();
     m_patientInfo.clear();
     m_recordingInfo.clear();
     m_startDateTime = QDateTime::currentDateTime();

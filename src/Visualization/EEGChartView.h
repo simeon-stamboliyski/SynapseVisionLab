@@ -58,7 +58,7 @@ private:
 private:
     EEGData *m_eegData;
     QChart *m_chart;
-    QVector<QLineSeries*> m_series;
+    QVector<QXYSeries*> m_series;
     QVector<int> m_visibleChannels;
     
     double m_startTime;
