@@ -17,6 +17,8 @@
 #include "../DataModels/EEGData.h"
 #include "../Visualization/EEGChartView.h"
 
+class LslStream;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
     
@@ -42,8 +44,6 @@ private slots:
     void onResetMontage();
 
     void onTimeRangeChanged(double start, double duration);
-    void onVerticalScaleChanged(double value);
-    void onOffsetScaleChanged(double value);
     
     void onShowStatistics();
     
@@ -64,6 +64,34 @@ private:
     void createDockWidgets();
     void createCentralWidget();
     void createStatusBar();
+    void updateFrequencyChannels();
+    void openFile(const QString &filePath);
+
+    bool hasData();
+    void addFileActions(QMenu *menu);
+    void rememberFile(const QString &filePath);
+    bool completeFileName(QString &filePath, const QString &filter);
+    void exportBids();
+    void addViewActions(QMenu *menu);
+    void listGroups(QMenu *menu);
+    void showGroup(const QString &name);
+    void addToolActions(QMenu *menu);
+    void processFolder();
+    void createProcessingMenu();
+    void runSteps(const QString &text);
+    void createAnalysisMenu();
+    void createLiveMenu();
+    void onLiveData();
+    void onLiveToggle();
+    bool startLive();
+    void setLive(bool on);
+    void createHelpMenu();
+    void addToolTips();
+    QDockWidget *addPanel(const QString &title, QWidget *content);
+    void createPanels();
+    void setupLayout();
+    void saveLayout();
+    void listLayouts(QMenu *menu);
 
     void onChannelItemChanged(QListWidgetItem *item);
     
@@ -112,7 +140,10 @@ private:
     QAction *m_actPanRight;
     
     QAction *m_actStatistics;
-    QAction *m_actAbout;
+    QAction *m_actGuided;
+    QAction *m_actLive;
+    LslStream *m_live;
+    QList<QAction*> m_offWhileLive;
     
     // Status bar
     QLabel *m_statusFile;

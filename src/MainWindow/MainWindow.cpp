@@ -1,8 +1,8 @@
 #include "MainWindow.h"
 #include "../NotchPreviewDialog/NotchPreviewDialog.h"
 #include "../Core/Steps.h"
-#include "../EventTable/EventTable.h"
-#include "../EpochDialog/EpochDialog.h"
+#include "../FileHandlers/EEGFileHandler.h"
+#include "../Utils/TableExport.h"
 #include "qcustomplot.h"
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -39,21 +39,21 @@ MainWindow::MainWindow(QWidget *parent)
     createDockWidgets();
     createCentralWidget();
     createStatusBar();
+    setupLayout();
     
     connect(m_eegData, &EEGData::dataChanged, this, &MainWindow::updateStatusBar);
     connect(m_eegData, &EEGData::dataChanged, this, &MainWindow::updateChannelList);
     connect(m_eegData, &EEGData::channelAdded, this, &MainWindow::updateChannelList);
-    connect(m_eegData, &EEGData::channelRemoved, this, &MainWindow::updateChannelList);
     connect(m_eegData, &EEGData::channelCountChanged, [this](int newCount) {
-        // Update channel list
-        updateChannelList();
-        
         // Reset visible channels to all available channels
         QVector<int> allChannels;
         for (int i = 0; i < newCount; ++i) {
             allChannels.append(i);
         }
         m_chartView->setVisibleChannels(allChannels);
+        
+        // Update channel list
+        updateChannelList();
         
         // Update spin box range
         m_channelSelectSpin->setRange(-1, newCount - 1);
@@ -69,6 +69,7 @@ MainWindow::MainWindow(QWidget *parent)
 }
 
 MainWindow::~MainWindow() {
+    m_eegData->disconnect();
     // All QObjects are deleted automatically by parent-child hierarchy
 }
 
@@ -182,6 +183,7 @@ void MainWindow::createMenus() {
     fileMenu->addAction(m_actOpen);
     fileMenu->addAction(m_actSave);
     fileMenu->addAction(m_actSaveAs);
+    addFileActions(fileMenu);
     fileMenu->addSeparator();
     fileMenu->addAction(m_actExit);
     
@@ -193,14 +195,22 @@ void MainWindow::createMenus() {
     viewMenu->addAction(m_actPanLeft);
     viewMenu->addAction(m_actPanRight);
 
+    addViewActions(viewMenu);
+
     QMenu *panelsMenu = menuBar()->addMenu("&Panels");
+    panelsMenu->setObjectName("panelsMenu");
     panelsMenu->addAction(m_actShowChannels);
     panelsMenu->addAction(m_actShowProcessing);
     
     // Tools menu
     QMenu *toolsMenu = menuBar()->addMenu("&Tools");
     toolsMenu->addAction(m_actStatistics);
-    toolsMenu->addAction("&Epochs / ERP...", this, [this] { EpochDialog(m_eegData, this).exec(); });
+    addToolActions(toolsMenu);
+
+    createProcessingMenu();
+    createAnalysisMenu();
+    createLiveMenu();
+    createHelpMenu();
 }
 
 void MainWindow::createToolBars() {
@@ -225,13 +235,13 @@ void MainWindow::createToolBars() {
     // Tools toolbar
     QToolBar *toolsToolBar = addToolBar("Tools");
     toolsToolBar->addAction(m_actStatistics);
+    toolsToolBar->addAction(m_actGuided);
 }
 
 void MainWindow::createDockWidgets() {
     // Channel list dock
     m_channelDock = new QDockWidget("Channels", this);
-    m_channelDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    m_channelDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    m_channelDock->setAllowedAreas(Qt::AllDockWidgetAreas);
 
     m_channelList = new QListWidget();
     m_channelList->setSelectionMode(QAbstractItemView::NoSelection);
@@ -245,8 +255,7 @@ void MainWindow::createDockWidgets() {
     
     // Processing dock
     m_processingDock = new QDockWidget("Signal Processing", this);
-    m_processingDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    m_processingDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    m_processingDock->setAllowedAreas(Qt::AllDockWidgetAreas);
 
     // Create a scroll area
     QScrollArea *scrollArea = new QScrollArea();
@@ -399,7 +408,7 @@ void MainWindow::createDockWidgets() {
     QFormLayout *displayLayout = new QFormLayout(displayGroup);
     
     m_timeStartSpin = new QDoubleSpinBox();
-    m_timeStartSpin->setRange(0.0, 1000.0);
+    m_timeStartSpin->setRange(0.0, 1e6);
     m_timeStartSpin->setValue(0.0);
     m_timeStartSpin->setSuffix(" s");
 
@@ -441,12 +450,12 @@ void MainWindow::createDockWidgets() {
     addDockWidget(Qt::RightDockWidgetArea, m_processingDock);
 
     if (m_channelDock && m_actShowChannels) {
-        connect(m_channelDock, &QDockWidget::visibilityChanged,
+        connect(m_channelDock->toggleViewAction(), &QAction::toggled,
                 m_actShowChannels, &QAction::setChecked);
     }
 
     if (m_processingDock && m_actShowProcessing) {
-        connect(m_processingDock, &QDockWidget::visibilityChanged,
+        connect(m_processingDock->toggleViewAction(), &QAction::toggled,
                 m_actShowProcessing, &QAction::setChecked);
     }
 
@@ -492,6 +501,8 @@ void MainWindow::createDockWidgets() {
     windowSizeCombo->addItem("65536 samples", 65536);
     windowSizeCombo->addItem("131072 samples", 131072);
     windowSizeCombo->setCurrentIndex(4); // Default to 4096
+    freqChannelCombo->setToolTip("The channel to analyse. The spectrogram needs one channel");
+    windowSizeCombo->setToolTip("Samples used for the power spectrum. More samples show finer frequencies");
 
     // Frequency range display (updates based on sampling rate)
     QLabel *freqRangeLabel = new QLabel();
@@ -542,16 +553,7 @@ void MainWindow::createDockWidgets() {
     m_processingDock->setWidget(scrollArea);
     addDockWidget(Qt::RightDockWidgetArea, m_processingDock);
 
-    QDockWidget *eventDock = new QDockWidget("Events", this);
-    EventTable *eventTable = new EventTable(m_eegData, eventDock);
-    eventDock->setWidget(eventTable);
-    addDockWidget(Qt::LeftDockWidgetArea, eventDock);
-    connect(eventTable, &EventTable::eventClicked, this, [this](double t) {
-        m_chartView->setTimeRange(qMax(0.0, t - 1.0), m_chartView->currentDuration());
-    });
-    connect(eventTable, &EventTable::addRequested, this, [this] {
-        m_eegData->addEvent({m_chartView->currentStartTime(), 0.0, "New event"}, true);
-    });
+    createPanels();
 }
 
 void MainWindow::createCentralWidget() {
@@ -584,7 +586,7 @@ void MainWindow::onFileOpen() {
         nullptr,
         QString("Open EEG Data File"),
         QDir::homePath(),
-        "EEG Files (*.edf *.csv *.txt *.dat);;All Files (*)",
+        "EEG Files (" + EEGFileHandler::filePatterns().join(' ') + " *.txt *.dat);;All Files (*)",
         nullptr,
         QFileDialog::DontUseNativeDialog
     );
@@ -593,6 +595,11 @@ void MainWindow::onFileOpen() {
     if (filePath.isEmpty()) {
         return;
     }
+    openFile(filePath);
+}
+
+void MainWindow::openFile(const QString &filePath) {
+    if (!m_actOpen->isEnabled()) return;
     
     m_progressBar->setVisible(true);
     m_progressBar->setValue(0);
@@ -604,6 +611,7 @@ void MainWindow::onFileOpen() {
     
     if (m_eegData->loadFromFile(filePath)) {
         m_currentFilePath = filePath;
+        rememberFile(filePath);
         updateStatusBar();
         m_chartView->selectAllChannels();
         m_chartView->updateChart();
@@ -685,18 +693,21 @@ void MainWindow::onFileSaveAs() {
     }
     
     // Force Qt dialog (not native macOS dialog)
+    QString filter;
     QString filePath = QFileDialog::getSaveFileName(
         this, 
         "Save EEG Data As",
         baseName,
-        "EDF Files (*.edf);;CSV Files (*.csv);;Text Files (*.txt);;All Files (*)",
-        nullptr,  // selected filter
+        "EDF Files (*.edf);;CSV Files (*.csv);;Text Files (*.txt);;MNE Files (*.fif);;"
+        "BrainVision Files (*.vhdr);;EEGLAB Files (*.set);;MATLAB Files (*.mat);;All Files (*)",
+        &filter,
         QFileDialog::DontUseNativeDialog 
     );
     
     if (filePath.isEmpty()) {
         return; // User cancelled
     }
+    if (!completeFileName(filePath, filter)) return;
     
     // Save to the new file
     if (m_eegData->saveToFile(filePath)) {
@@ -869,14 +880,6 @@ void MainWindow::onTimeRangeChanged(double start, double duration) {
     m_timeDurationSpin->setValue(duration);
 }
 
-void MainWindow::onVerticalScaleChanged(double value) {
-    m_verticalScaleSpin->setValue(value);
-}
-
-void MainWindow::onOffsetScaleChanged(double value) {
-    m_offsetScaleSpin->setValue(value);
-}
-
 void MainWindow::onShowStatistics() {
     if (m_eegData->isEmpty()) {
         QMessageBox::information(this, "Statistics", "No data loaded");
@@ -930,6 +933,9 @@ void MainWindow::onShowStatistics() {
     
     QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, &statsDialog, &QDialog::reject);
+    QPushButton *exportButton = buttons->addButton("Export CSV...", QDialogButtonBox::ActionRole);
+    exportButton->setToolTip("Saves this table as a CSV file");
+    connect(exportButton, &QPushButton::clicked, [&] { exportTable(&statsDialog, table, "statistics"); });
     layout->addWidget(buttons);
     
     statsDialog.exec();
@@ -968,6 +974,8 @@ void MainWindow::updateChannelList() {
         item->setCheckState(Qt::Checked);
         bool isVisible = visibleChannels.contains(i);
         item->setCheckState(isVisible ? Qt::Checked : Qt::Unchecked);
+        if (!channel.color.isEmpty()) item->setForeground(QColor(channel.color));
+        item->setToolTip(channel.note);
 
         m_channelList->addItem(item);
     }
@@ -975,6 +983,20 @@ void MainWindow::updateChannelList() {
     // Update channel selection spin box
     int channelCount = m_eegData->channelCount();
     m_channelSelectSpin->setRange(-1, qMax(0, channelCount - 1));
+
+    updateFrequencyChannels();
+}
+
+void MainWindow::updateFrequencyChannels() {
+    QComboBox *combo = findChild<QComboBox*>("freqChannelCombo");
+    if (!combo) return;
+    int count = m_eegData->channelCount();
+    while (combo->count() > count + 1) combo->removeItem(combo->count() - 1);
+    while (combo->count() < count + 1) combo->addItem("", combo->count() - 1);
+    for (int i = 0; i < count; ++i) {
+        QString label = m_eegData->channel(i).label;
+        combo->setItemText(i + 1, QString("%1: %2").arg(i).arg(label));
+    }
 }
 
 void MainWindow::onFileExit() {
@@ -1184,6 +1206,9 @@ void MainWindow::showBandPower(int channelIndex) {
     
     QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, &bandDialog, &QDialog::reject);
+    QPushButton *exportButton = buttons->addButton("Export CSV...", QDialogButtonBox::ActionRole);
+    exportButton->setToolTip("Saves this table as a CSV file");
+    connect(exportButton, &QPushButton::clicked, [&] { exportTable(&bandDialog, table, "band_power"); });
     layout->addWidget(buttons);
     
     bandDialog.exec();
@@ -1254,7 +1279,7 @@ void MainWindow::showSpectrogram(int channelIndex) {
         for (int freq = 0; freq < numFreqBins; ++freq) {
             double real = out[freq][0];
             double imag = out[freq][1];
-            double side = (freq == 0 || freq == windowSize / 2) ? 1.0 : 2.0;  // one-sided
+            double side = (freq == 0 || freq == windowSize / 2) ? 1.0 : 2.0;
             double power = side * (real * real + imag * imag) / (windowSum * windowSum);
             spectrogramData[win * numFreqBins + freq] = (power > 1e-10) ? 10.0 * log10(power) : -100.0;
         }
@@ -1287,7 +1312,9 @@ void MainWindow::showSpectrogram(int channelIndex) {
     // Create color map (heatmap)
     QCPColorMap *colorMap = new QCPColorMap(customPlot->xAxis, customPlot->yAxis);
     colorMap->data()->setSize(numWindows, numFreqBins); // width = time, height = frequency
-    colorMap->data()->setRange(QCPRange(windowSize / 2.0 / samplingRate, ((numWindows - 1) * hopSize + windowSize / 2.0) / samplingRate),
+    double firstTime = windowSize / 2.0 / samplingRate;
+    double lastTime = firstTime + (numWindows - 1) * hopSize / samplingRate;
+    colorMap->data()->setRange(QCPRange(firstTime, lastTime),
                                QCPRange(0, samplingRate / 2.0));
 
     // Fill data

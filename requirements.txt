@@ -1,0 +1,11 @@
+pybind11
+mne
+numpy<2.4
+asrpy
+mne-icalabel
+onnxruntime
+pybv
+eeglabio
+PyWavelets
+pyxdf
+mne-bids

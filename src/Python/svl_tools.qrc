@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/">
+        <file>svl_helpers.py</file>
+        <file>svl_cleaning.py</file>
+        <file>svl_analysis.py</file>
+        <file>svl_files.py</file>
+        <file>svl_script.py</file>
+    </qresource>
+</RCC>

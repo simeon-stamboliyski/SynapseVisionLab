@@ -31,6 +31,11 @@ EpochDialog::EpochDialog(EEGData *data, QWidget *parent) : QDialog(parent) {
     QPushButton *computeButton = new QPushButton("Compute");
     QLabel *countLabel = new QLabel;
 
+    labelCombo->setToolTip("Which event to average around");
+    tminSpin->setToolTip("Start of the time around each event. 0 is the event itself");
+    tmaxSpin->setToolTip("End of the time around each event");
+    baselineCheck->setToolTip("Sets the average before the event to zero");
+    computeButton->setToolTip("Averages again with these settings");
     QHBoxLayout *controls = new QHBoxLayout;
     controls->addWidget(new QLabel("Event:"));
     controls->addWidget(labelCombo);

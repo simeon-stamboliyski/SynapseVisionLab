@@ -14,6 +14,9 @@ struct EEGChannel {
     double digitalMax = 32767.0;
     double samplingRate = 250.0; // Hz
     QVector<double> data;
+    QString group;
+    QString color;
+    QString note;
 
     double duration() const {
         return data.size() / samplingRate;
@@ -25,7 +28,7 @@ struct EEGChannel {
 };
 
 struct EEGEvent {
-    double onset = 0.0;    // seconds from start
+    double onset = 0.0;
     double duration = 0.0;
     QString label;
 };
@@ -53,12 +56,16 @@ public:
         for (const EEGChannel &ch : m_channels) {
             EEGChannel newChannel;
             newChannel.label = ch.label;
+            newChannel.unit = ch.unit;
             newChannel.samplingRate = ch.samplingRate;
             newChannel.physicalMin = ch.physicalMin;
             newChannel.physicalMax = ch.physicalMax;
             newChannel.digitalMin = ch.digitalMin;
             newChannel.digitalMax = ch.digitalMax;
             newChannel.data = ch.data;  // QVector copies its data
+            newChannel.group = ch.group;
+            newChannel.color = ch.color;
+            newChannel.note = ch.note;
             newData->m_channels.append(newChannel);
         }
         
@@ -69,6 +76,7 @@ public:
     void copyFrom(const EEGData *other) {
         if (!other) return;
         
+        int countBefore = m_channels.size();
         clear();
         m_patientInfo = other->m_patientInfo;
         m_recordingInfo = other->m_recordingInfo;
@@ -78,21 +86,25 @@ public:
         for (const EEGChannel &ch : other->m_channels) {
             EEGChannel newChannel;
             newChannel.label = ch.label;
+            newChannel.unit = ch.unit;
             newChannel.samplingRate = ch.samplingRate;
             newChannel.physicalMin = ch.physicalMin;
             newChannel.physicalMax = ch.physicalMax;
             newChannel.digitalMin = ch.digitalMin;
             newChannel.digitalMax = ch.digitalMax;
             newChannel.data = ch.data;
+            newChannel.group = ch.group;
+            newChannel.color = ch.color;
+            newChannel.note = ch.note;
             m_channels.append(newChannel);
         }
         
         emit dataChanged();
+        if (m_channels.size() != countBefore) emit channelCountChanged(m_channels.size());
     }
 
     // Data manipulation
     void addChannel(const EEGChannel &channel);
-    void removeChannel(int index);
     void normalizeChannel(int channelIndex);
     void applyGain(int channelIndex, double gain);
     void applyOffset(int channelIndex, double offset);
@@ -116,8 +128,23 @@ public:
         m_events.append(event);
         if (notify) emit eventsChanged();
     }
-    void removeEvent(int index) { m_events.remove(index); emit eventsChanged(); }
-    void updateEvent(int index, const EEGEvent &event) { m_events[index] = event; emit eventsChanged(); }
+    void removeEvent(int index) {
+        m_events.remove(index);
+        emit eventsChanged();
+    }
+    void updateEvent(int index, const EEGEvent &event) {
+        m_events[index] = event;
+        emit eventsChanged();
+    }
+    void setEvents(const QVector<EEGEvent> &events) {
+        m_events = events;
+        emit eventsChanged();
+    }
+    void setChannels(const QVector<EEGChannel> &channels) {
+        m_channels = channels;
+        emit dataChanged();
+        emit channelCountChanged(m_channels.size());
+    }
     bool isEmpty() const { return m_channels.isEmpty(); }
     
     double maxSamplingRate() const;
@@ -126,7 +153,6 @@ public:
     // Statistics
     QVector<double> channelMeans() const;
     QVector<double> channelStdDevs() const;
-    QVector<double> getTimeSeries(int channelIndex, double startTime, double duration) const;
 
     QString fileName() const { return m_fileName; }
     void setFileName(const QString &name) { m_fileName = name; }
@@ -158,12 +184,20 @@ public:
         SignalProcessor::applyMontage(allData, labels, montage);
         
         // Update channels
+        QString unit = m_channels.isEmpty() ? QString() : m_channels[0].unit;
+        const QVector<EEGChannel> before = m_channels;
         m_channels.clear();
         for (int i = 0; i < allData.size(); ++i) {
             EEGChannel ch;
             ch.data = allData[i];
             ch.label = labels[i];
+            ch.unit = unit;
             ch.samplingRate = samplingRates[i % samplingRates.size()]; 
+            if (i < before.size() && before[i].label == ch.label) {
+                ch.group = before[i].group;
+                ch.color = before[i].color;
+                ch.note = before[i].note;
+            }
             m_channels.append(ch);
         }
         emit dataChanged();
@@ -174,7 +208,6 @@ public:
 signals:
     void dataChanged();
     void channelAdded(int index);
-    void channelRemoved(int index);
     void channelCountChanged(int newCount);
     void eventsChanged();
 

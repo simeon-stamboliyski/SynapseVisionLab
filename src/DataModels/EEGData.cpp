@@ -1,5 +1,6 @@
 #include "EEGData.h"
 #include "../FileHandlers/EEGFileHandler.h"
+#include "../FileHandlers/ChannelInfoFile.h"
 #include "../Utils/SignalProcessor.h"
 #include <QDebug>
 #include <cmath>
@@ -18,12 +19,15 @@ EEGData::~EEGData() {
 bool EEGData::loadFromFile(const QString &filePath) {
     clear();
     bool success = EEGFileHandler::loadFile(filePath, *this);
+    if (success) loadChannelInfo(filePath, *this);
     if (success) emit dataChanged();
     return success;
 }
 
 bool EEGData::saveToFile(const QString &filePath) {
-    return EEGFileHandler::saveFile(filePath, *this);
+    if (!EEGFileHandler::saveFile(filePath, *this)) return false;
+    saveChannelInfo(filePath, *this);
+    return true;
 }
 
 void EEGData::clear() {
@@ -38,13 +42,6 @@ void EEGData::clear() {
 void EEGData::addChannel(const EEGChannel &channel) {
     m_channels.append(channel);
     emit channelAdded(m_channels.size() - 1);
-}
-
-void EEGData::removeChannel(int index) {
-    if (index >= 0 && index < m_channels.size()) {
-        m_channels.removeAt(index);
-        emit channelRemoved(index);
-    }
 }
 
 double EEGData::maxSamplingRate() const {
@@ -140,13 +137,6 @@ QVector<double> EEGData::channelStdDevs() const {
     }
     
     return stddevs;
-}
-
-QVector<double> EEGData::getTimeSeries(int channelIndex, double startTime, double duration) const {
-    if (channelIndex < 0 || channelIndex >= m_channels.size()) return QVector<double>();
-    
-    const EEGChannel &channel = m_channels[channelIndex];
-    return SignalProcessor::extractTimeWindow(channel.data, channel.samplingRate, startTime, duration);
 }
 
 

@@ -1,5 +1,6 @@
 #include "EEGFileHandler.h"
 #include "../DataModels/EEGData.h"
+#include "../Core/PythonBridge.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QTextStream>
@@ -18,28 +19,31 @@ namespace EEGFileHandler {
 static bool loadEDF(const QString &filePath, EEGData &data);
 static bool loadCSV(const QString &filePath, EEGData &data);
 
-// EDF+ annotations: "+onset<21>duration<20>label<20><0>"
-static void readAnnotations(const QVector<short> &raw, EEGData &data) {
-    QByteArray bytes;
-    for (short s : raw) { bytes.append(char(s & 0xFF)); bytes.append(char((s >> 8) & 0xFF)); }
-    for (const QByteArray &tal : bytes.split('\0')) {
-        QList<QByteArray> parts = tal.split('\x14');
-        if (parts.size() < 2) continue;
-        QList<QByteArray> time = parts[0].split('\x15');
-        double onset = time[0].toDouble();
-        double duration = time.size() > 1 ? time[1].toDouble() : 0.0;
-        for (int i = 1; i < parts.size(); ++i)
-            if (!parts[i].isEmpty()) data.addEvent({onset, duration, QString::fromUtf8(parts[i])});
-    }
-}
 static bool saveEDF(const QString &filePath, const EEGData &data);
 static bool saveCSV(const QString &filePath, const EEGData &data);
+
+static bool isBids(const QFileInfo &file) {
+    return file.fileName().startsWith("sub-") && file.completeBaseName().endsWith("_eeg");
+}
+
+static bool exportWithPython(const QString &filePath, const EEGData &data) {
+    try {
+        PythonBridge::run("files.save", data, {{"path", filePath}});
+        return true;
+    } catch (const std::exception &e) {
+        qWarning() << "Export failed:" << e.what();
+        return false;
+    }
+}
 
 bool loadFile(const QString &filePath, EEGData &data) {
     QString ext = QFileInfo(filePath).suffix().toLower();
     
+    if (isBids(QFileInfo(filePath)) && PythonBridge::loadFile(filePath, data)) return true;
     if (ext == "edf") return loadEDF(filePath, data);
     if (ext == "csv" || ext == "txt" || ext == "dat") return loadCSV(filePath, data);
+    static const QStringList mneFormats = {"bdf", "vhdr", "set", "fif", "gz", "xdf"};
+    if (mneFormats.contains(ext)) return PythonBridge::loadFile(filePath, data);
     
     if (loadEDF(filePath, data)) return true;
     if (loadCSV(filePath, data)) return true;
@@ -52,10 +56,56 @@ bool saveFile(const QString &filePath, const EEGData &data) {
     QString ext = QFileInfo(filePath).suffix().toLower();
     
     if (ext == "edf") return saveEDF(filePath, data);
+    if (ext == "fif" || ext == "vhdr" || ext == "set" || ext == "mat") return exportWithPython(filePath, data);
+    if (ext == "bdf" || ext == "gz" || ext == "xdf") return false;
     return saveCSV(filePath, data);
 }
 
 
+
+static const char DURATION_MARK = '\x15';
+static const char TEXT_MARK = '\x14';
+
+static void readAnnotations(const QVector<short> &raw, EEGData &data) {
+    QByteArray bytes;
+    for (short s : raw) {
+        bytes.append(char(s & 0xFF));
+        bytes.append(char((s >> 8) & 0xFF));
+    }
+    for (const QByteArray &note : bytes.split('\0')) {
+        QList<QByteArray> parts = note.split(TEXT_MARK);
+        if (parts.size() < 2) continue;
+        QList<QByteArray> time = parts[0].split(DURATION_MARK);
+        double onset = time[0].toDouble();
+        double duration = time.size() > 1 ? time[1].toDouble() : 0.0;
+        for (int i = 1; i < parts.size(); ++i) {
+            if (!parts[i].isEmpty()) data.addEvent({onset, duration, QString::fromUtf8(parts[i])});
+        }
+    }
+}
+
+static QByteArray annotationText(const EEGEvent &ev) {
+    QByteArray text = ev.onset < 0 ? "" : "+";
+    text += QByteArray::number(ev.onset, 'f', 4);
+    if (ev.duration > 0) text += DURATION_MARK + QByteArray::number(ev.duration, 'f', 4);
+    return text + TEXT_MARK + ev.label.toUtf8() + TEXT_MARK + '\0';
+}
+
+static QVector<QByteArray> annotationRecords(const EEGData &data, int numRecords) {
+    if (data.events().isEmpty()) return {};
+    QVector<QByteArray> records;
+    for (int r = 0; r < numRecords; ++r) {
+        records << "+" + QByteArray::number(r) + TEXT_MARK + TEXT_MARK + '\0';
+    }
+    for (const EEGEvent &ev : data.events()) {
+        records[qBound(0, int(ev.onset), numRecords - 1)] += annotationText(ev);
+    }
+    int size = 0;
+    for (const QByteArray &record : records) size = qMax(size, record.size());
+    size += size % 2;
+    for (QByteArray &record : records) record = record.leftJustified(size, '\0');
+    return records;
+}
 
 // ================== EDF LOADER ==================
 
@@ -93,14 +143,12 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
         return false;
     }
     
-    // Record duration is in the main header (bytes 244-251)
     double recordDuration = QString::fromLatin1(header + 244, 8).trimmed().toDouble(&ok);
     if (!ok || recordDuration <= 0) {
         recordDuration = 1.0;
     }
 
     // ===== READ SIGNAL HEADERS =====
-    // Each field is stored for all signals before the next field starts.
     bool headerOk = true;
     auto readField = [&](int width) {
         QVector<QString> values(numSignals);
@@ -113,15 +161,15 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
     };
 
     QVector<QString> labels = readField(16);
-    readField(80); // transducer type
+    readField(80);
     QVector<QString> units = readField(8);
     QVector<QString> physMinStr = readField(8);
     QVector<QString> physMaxStr = readField(8);
     QVector<QString> digMinStr = readField(8);
     QVector<QString> digMaxStr = readField(8);
-    readField(80); // prefiltering
+    readField(80);
     QVector<QString> samplesStr = readField(8);
-    readField(32); // reserved
+    readField(32);
 
     if (!headerOk) {
         qWarning() << "Failed to read EDF signal headers";
@@ -232,7 +280,6 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
         // Calculate sampling rate
         channel.samplingRate = samplesPerRecord[sig] / recordDuration;
         
-        // EDF calibration: physical = (digital - digMin) * scale + physMin
         double scale = 1.0, offset = 0.0;
         if (digMax[sig] != digMin[sig]) {
             scale = (physMax[sig] - physMin[sig]) / (digMax[sig] - digMin[sig]);
@@ -252,13 +299,6 @@ static bool loadEDF(const QString &filePath, EEGData &data) {
         }
         
         data.addChannel(channel);
-        
-        // Debug output for first few channels
-        if (sig < 5 && numSamples > 0) {
-            double minVal = *std::min_element(channel.data.begin(), channel.data.end());
-            double maxVal = *std::max_element(channel.data.begin(), channel.data.end());
-            double meanVal = std::accumulate(channel.data.begin(), channel.data.end(), 0.0) / numSamples;
-        }
     }
     
     // Set metadata
@@ -339,7 +379,6 @@ static bool loadCSV(const QString &filePath, EEGData &data) {
         }
     }
     
-    // Sampling rate from the time column if there is one (as written by saveCSV)
     double samplingRate = 250.0;
     if (headers[0].trimmed().startsWith("Time", Qt::CaseInsensitive) && lines.size() > 2) {
         QRegularExpression sep("[,;\t]");
@@ -369,6 +408,18 @@ static bool loadCSV(const QString &filePath, EEGData &data) {
 }
 
 // ================== EDF SAVER ==================
+
+static QByteArray edfField(const QString &text, int width) {
+    return text.left(width).leftJustified(width, ' ').toLatin1();
+}
+
+static QString edfNumber(double value) {
+    for (int digits = 8; digits > 1; --digits) {
+        QString text = QString::number(value, 'g', digits);
+        if (text.size() <= 8) return text;
+    }
+    return QString::number(value, 'g', 1);
+}
 
 static bool saveEDF(const QString &filePath, const EEGData &data) {
     if (data.isEmpty()) {
@@ -408,59 +459,64 @@ static bool saveEDF(const QString &filePath, const EEGData &data) {
     QString numSignalsStr = QString::number(numSignals);
     memcpy(header.data() + 252, numSignalsStr.leftJustified(4, ' ').toLatin1().constData(), 4);
     
-    // Data records of 1 second each
     QVector<int> spr(numSignals);
     int numRecords = 0;
     for (int i = 0; i < numSignals; ++i) {
         spr[i] = qMax(1, qRound(data.channel(i).samplingRate));
         numRecords = qMax(numRecords, (data.channel(i).data.size() + spr[i] - 1) / spr[i]);
     }
-    auto field = [](const QString &s, int width) { return s.left(width).leftJustified(width, ' ').toLatin1(); };
-    auto num8 = [](double v) {
-        for (int p = 8; p > 1; --p) {
-            QString s = QString::number(v, 'g', p);
-            if (s.size() <= 8) return s;
-        }
-        return QString::number(v, 'g', 1);
-    };
-    memcpy(header.data() + 184, field(QString::number(256 * (numSignals + 1)), 8).constData(), 8);
-    memcpy(header.data() + 236, field(QString::number(numRecords), 8).constData(), 8);
-    memcpy(header.data() + 244, field("1", 8).constData(), 8);
+    const QVector<QByteArray> notes = annotationRecords(data, numRecords);
+    int numAllSignals = numSignals;
+    if (!notes.isEmpty()) {
+        ++numAllSignals;
+        memcpy(header.data() + 192, "EDF+C", 5);
+        memcpy(header.data() + 252, edfField(QString::number(numAllSignals), 4).constData(), 4);
+    }
+    int headerBytes = 256 * (1 + numAllSignals);
+    memcpy(header.data() + 184, edfField(QString::number(headerBytes), 8).constData(), 8);
+    memcpy(header.data() + 236, edfField(QString::number(numRecords), 8).constData(), 8);
+    memcpy(header.data() + 244, edfField("1", 8).constData(), 8);
     
     // Write header
     file.write(header);
     
-    // Signal headers; physical range comes from the data so nothing is clipped
     QVector<double> physMin(numSignals), physMax(numSignals);
     QVector<QStringList> fields(10);
     for (int i = 0; i < numSignals; ++i) {
         const EEGChannel &ch = data.channel(i);
-        double mn = -1.0, mx = 1.0;
+        double low = -1.0, high = 1.0;
         if (!ch.data.isEmpty()) {
-            mn = *std::min_element(ch.data.begin(), ch.data.end());
-            mx = *std::max_element(ch.data.begin(), ch.data.end());
+            low = *std::min_element(ch.data.begin(), ch.data.end());
+            high = *std::max_element(ch.data.begin(), ch.data.end());
         }
-        if (mx <= mn) { mn -= 1.0; mx += 1.0; }
-        physMin[i] = num8(mn).toDouble();
-        physMax[i] = num8(mx).toDouble();
+        if (high <= low) {
+            low -= 1.0;
+            high += 1.0;
+        }
+        physMin[i] = edfNumber(low).toDouble();
+        physMax[i] = edfNumber(high).toDouble();
         QString unit = ch.unit.isEmpty() ? QString("uV") : ch.unit;
         fields[0] << ch.label;
         fields[1] << "";
         fields[2] << unit.replace(QString::fromUtf8("µ"), "u");
-        fields[3] << num8(mn);
-        fields[4] << num8(mx);
+        fields[3] << edfNumber(low);
+        fields[4] << edfNumber(high);
         fields[5] << "-32768";
         fields[6] << "32767";
         fields[7] << "";
         fields[8] << QString::number(spr[i]);
         fields[9] << "";
     }
+    if (!notes.isEmpty()) {
+        QString samples = QString::number(notes[0].size() / 2);
+        const QStringList note = {"EDF Annotations", "", "", "-1", "1", "-32768", "32767", "", samples, ""};
+        for (int f = 0; f < 10; ++f) fields[f] << note[f];
+    }
     const int widths[10] = {16, 80, 8, 8, 8, 8, 8, 80, 8, 32};
     for (int f = 0; f < 10; ++f) {
-        for (const QString &v : fields[f]) file.write(field(v, widths[f]));
+        for (const QString &v : fields[f]) file.write(edfField(v, widths[f]));
     }
     
-    // Data records: 16-bit little-endian samples, last record padded with zeros
     QDataStream out(&file);
     out.setByteOrder(QDataStream::LittleEndian);
     for (int r = 0; r < numRecords; ++r) {
@@ -469,10 +525,12 @@ static bool saveEDF(const QString &filePath, const EEGData &data) {
             double scale = (physMax[i] - physMin[i]) / 65535.0;
             for (int k = 0; k < spr[i]; ++k) {
                 int idx = r * spr[i] + k;
-                double v = idx < d.size() ? d[idx] : 0.0;
-                out << qint16(qBound(-32768.0, std::round((v - physMin[i]) / scale) - 32768.0, 32767.0));
+                double value = idx < d.size() ? d[idx] : 0.0;
+                double digital = std::round((value - physMin[i]) / scale) - 32768.0;
+                out << qint16(qBound(-32768.0, digital, 32767.0));
             }
         }
+        if (!notes.isEmpty()) file.write(notes[r]);
     }
     
     file.close();

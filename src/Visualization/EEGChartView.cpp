@@ -1,4 +1,5 @@
 #include "EEGChartView.h"
+#include "../Core/SegmentSteps.h"
 #include <QValueAxis>
 #include <QDateTimeAxis>
 #include <QWheelEvent>
@@ -46,7 +47,7 @@ void EEGChartView::setEEGData(EEGData *data) {
 void EEGChartView::createChart() {
     m_chart->setTitle("EEG Signals");
     m_chart->setAnimationOptions(QChart::NoAnimation);
-    m_chart->legend()->setVisible(false);  // channel names are shown on the Y axis
+    m_chart->legend()->setVisible(false);
     m_chart->legend()->setAlignment(Qt::AlignBottom);
     
     QValueAxis *axisX = new QValueAxis;
@@ -78,31 +79,8 @@ void EEGChartView::selectAllChannels() {
     emit visibleChannelsChanged(m_visibleChannels);
 }
 
-void EEGChartView::selectFirstNChannels(int n) {
-    m_visibleChannels.clear();
-    if (m_eegData) {
-        int maxChannels = qMin(n, m_eegData->channelCount());
-        for (int i = 0; i < maxChannels; ++i) {
-            m_visibleChannels.append(i);
-        }
-    }
-    updateChart();
-    emit visibleChannelsChanged(m_visibleChannels);
-}
-
-void EEGChartView::clearVisibleChannels() {
-    m_visibleChannels.clear();
-    updateChart();
-    emit visibleChannelsChanged(m_visibleChannels);
-}
-
-bool EEGChartView::isChannelVisible(int channelIndex) const {
-    return m_visibleChannels.contains(channelIndex);
-}
-
 void EEGChartView::updateChart() {
     if (!m_eegData || m_eegData->isEmpty()) {
-        // Clear all series
         for (auto series : m_series) {
             m_chart->removeSeries(series);
             delete series;
@@ -149,8 +127,6 @@ void EEGChartView::updateChart() {
     }
     
     // Create new series for visible channels
-    int channelCount = m_eegData->channelCount();
-    
     for (int i = 0; i < m_visibleChannels.size(); ++i) {
         int channelIndex = m_visibleChannels[i];
         
@@ -174,6 +150,8 @@ void EEGChartView::updateChart() {
         bool isSelected = (channelIndex == m_selectedChannel);
         int penWidth = isSelected ? 3 : 1;
         QColor color = getChannelColor(i, isSelected);
+        if (m_dark) color = QColor::fromHslF(qMax(0.0, color.hslHueF()), color.hslSaturationF(), 0.7);
+        if (!channel.color.isEmpty() && !isSelected) color = QColor(channel.color);
         series->setPen(QPen(color, penWidth));
         
         // Add data points with bounds checking
@@ -185,7 +163,7 @@ void EEGChartView::updateChart() {
         if (startSample <= endSample) {
             // Downsample for performance
             int step = qMax(1, (endSample - startSample) / 2000);
-            double offset = (m_visibleChannels.size() - 1 - i) * m_offsetScale;
+            double offset = m_overlay ? 0.0 : (m_visibleChannels.size() - 1 - i) * m_offsetScale;
             
             for (int s = startSample; s <= endSample; s += step) {
                 // Extra bounds check
@@ -207,50 +185,132 @@ void EEGChartView::updateChart() {
         series->attachAxis(axisY);
     }
     
-    // event markers: dashed line with the event name on top
-    double yTop = (m_visibleChannels.size() - 0.5) * m_offsetScale;
-    for (const EEGEvent &ev : m_eegData->events()) {
-        if (ev.onset < m_startTime || ev.onset > m_startTime + m_duration) continue;
-        QLineSeries *line = new QLineSeries();
-        line->setPen(QPen(Qt::darkRed, 1, Qt::DashLine));
-        line->append(ev.onset, -0.5 * m_offsetScale);
-        line->append(ev.onset, yTop);
-        QScatterSeries *tag = new QScatterSeries();
-        tag->setMarkerSize(1);
-        tag->setColor(Qt::transparent);
-        tag->setBorderColor(Qt::transparent);
-        tag->setPointLabelsFormat(ev.label);
-        tag->setPointLabelsColor(Qt::darkRed);
-        tag->setPointLabelsClipping(false);
-        tag->setPointLabelsVisible(true);
-        tag->append(ev.onset, yTop);
-        for (QXYSeries *s : {static_cast<QXYSeries*>(line), static_cast<QXYSeries*>(tag)}) {
-            m_series.append(s);
-            m_chart->addSeries(s);
-            s->attachAxis(axisX);
-            s->attachAxis(axisY);
-        }
-    }
+    drawEvents(axisX, axisY);
 
     // Update axes ranges
     axisX->setRange(m_startTime, m_startTime + m_duration);
     
+    m_chart->legend()->setVisible(m_overlay && m_visibleChannels.size() <= 20);
+
     // Calculate Y-axis range based on visible channels
     if (!m_visibleChannels.isEmpty()) {
-        double yMin = 0;
-        double yMax = (m_visibleChannels.size() - 1) * m_offsetScale;
-        // put each channel's name at its trace
-        if (QCategoryAxis *cat = qobject_cast<QCategoryAxis*>(axisY)) {
-            for (const QString &l : cat->categoriesLabels()) cat->remove(l);
-            cat->setStartValue(yMin - m_offsetScale * 0.5);
-            for (int i = m_visibleChannels.size() - 1; i >= 0; --i)
-                if (m_visibleChannels[i] < m_eegData->channelCount())
-                    cat->append(m_eegData->channel(m_visibleChannels[i]).label, (m_visibleChannels.size() - i - 0.5) * m_offsetScale);
+        if (QCategoryAxis *names = qobject_cast<QCategoryAxis*>(axisY)) {
+            if (m_overlay) labelMicrovolts(names);
+            else labelChannels(names);
         }
-        axisY->setRange(yMin - m_offsetScale * 0.5, yMax + m_offsetScale * 0.5);
+        axisY->setRange(yBottom(), yTop());
     }
+    styleGrid(axisX, axisY);
     
     m_chart->update();
+}
+
+double EEGChartView::yBottom() const {
+    return m_overlay ? -m_offsetScale : -0.5 * m_offsetScale;
+}
+
+double EEGChartView::yTop() const {
+    return m_overlay ? m_offsetScale : (m_visibleChannels.size() - 0.5) * m_offsetScale;
+}
+
+double EEGChartView::timeAt(const QPoint &pos) const {
+    double time = m_chart->mapToValue(m_chart->mapFromScene(mapToScene(pos))).x();
+    return qBound(m_startTime, time, m_startTime + m_duration);
+}
+
+void EEGChartView::drawEvents(QValueAxis *axisX, QValueAxis *axisY) {
+    QColor color = m_dark ? QColor(255, 130, 130) : QColor(Qt::darkRed);
+    for (const EEGEvent &ev : m_eegData->events()) {
+        if (ev.onset < m_startTime || ev.onset > m_startTime + m_duration) continue;
+        if (isBadSegment(ev)) continue;
+
+        QLineSeries *line = new QLineSeries();
+        line->setPen(QPen(color, 1, Qt::DashLine));
+        line->append(ev.onset, yBottom());
+        line->append(ev.onset, yTop());
+
+        QScatterSeries *name = new QScatterSeries();
+        name->setMarkerSize(1);
+        name->setColor(Qt::transparent);
+        name->setBorderColor(Qt::transparent);
+        name->setPointLabelsFormat(ev.label);
+        name->setPointLabelsColor(color);
+        name->setPointLabelsClipping(false);
+        name->setPointLabelsVisible(true);
+        name->append(ev.onset, yTop());
+
+        for (QXYSeries *series : QVector<QXYSeries*>{line, name}) {
+            m_series.append(series);
+            m_chart->addSeries(series);
+            series->attachAxis(axisX);
+            series->attachAxis(axisY);
+            for (QLegendMarker *marker : m_chart->legend()->markers(series)) marker->setVisible(false);
+        }
+    }
+}
+
+void EEGChartView::drawForeground(QPainter *painter, const QRectF &rect) {
+    QChartView::drawForeground(painter, rect);
+    if (!m_eegData || m_series.isEmpty()) return;
+    for (const EEGEvent &ev : m_eegData->events()) {
+        if (isBadSegment(ev)) drawBadSegment(painter, ev.onset, ev.onset + ev.duration, ev.label);
+    }
+    if (m_isMarking) drawBadSegment(painter, qMin(m_markStart, m_markEnd), qMax(m_markStart, m_markEnd), "");
+}
+
+void EEGChartView::drawBadSegment(QPainter *painter, double start, double end, const QString &label) {
+    start = qMax(start, m_startTime);
+    end = qMin(end, m_startTime + m_duration);
+    if (end <= start) return;
+    QPointF topLeft = m_chart->mapToScene(m_chart->mapToPosition(QPointF(start, yTop())));
+    QPointF bottomRight = m_chart->mapToScene(m_chart->mapToPosition(QPointF(end, yBottom())));
+    painter->fillRect(QRectF(topLeft, bottomRight), QColor(220, 40, 40, 60));
+    painter->setPen(m_dark ? QColor(255, 150, 150) : QColor(Qt::darkRed));
+    painter->drawText(QPointF(topLeft.x() + 2, bottomRight.y() - 4), label.mid(4));
+}
+
+void EEGChartView::labelChannels(QCategoryAxis *axis) {
+    for (const QString &label : axis->categoriesLabels()) axis->remove(label);
+    axis->setTitleText("Channel");
+    axis->setLabelsPosition(QCategoryAxis::AxisLabelsPositionCenter);
+    axis->setStartValue(yBottom());
+    int count = m_visibleChannels.size();
+    for (int i = count - 1; i >= 0; --i) {
+        if (m_visibleChannels[i] >= m_eegData->channelCount()) continue;
+        axis->append(m_eegData->channel(m_visibleChannels[i]).label, (count - i - 0.5) * m_offsetScale);
+    }
+}
+
+void EEGChartView::labelMicrovolts(QCategoryAxis *axis) {
+    for (const QString &label : axis->categoriesLabels()) axis->remove(label);
+    axis->setTitleText("µV");
+    axis->setLabelsPosition(QCategoryAxis::AxisLabelsPositionOnValue);
+    axis->setStartValue(yBottom());
+    for (double part : {-1.0, -0.5, 0.0, 0.5, 1.0}) {
+        double height = part * m_offsetScale;
+        axis->append(QString::number(height / m_verticalScale, 'f', 0), height);
+    }
+}
+
+void EEGChartView::styleGrid(QValueAxis *axisX, QValueAxis *axisY) {
+    bool fits = m_grid.seconds > 0 && m_duration / m_grid.seconds <= 100;
+    axisX->setTickType(fits ? QValueAxis::TicksDynamic : QValueAxis::TicksFixed);
+    if (fits) axisX->setTickInterval(m_grid.seconds);
+    axisX->setLabelFormat(fits ? "%g" : "%.2f");
+    QColor color = m_dark ? QColor(86, 87, 88) : QColor(226, 226, 226);
+    if (m_grid.color.isValid()) color = m_grid.color;
+    axisX->setGridLinePen(QPen(color, 1, m_grid.line));
+    axisY->setGridLinePen(QPen(color, 1, m_grid.line));
+}
+
+void EEGChartView::setGrid(const GridStyle &grid) {
+    m_grid = grid;
+    updateChart();
+}
+
+void EEGChartView::setOverlay(bool overlay) {
+    m_overlay = overlay;
+    updateChart();
 }
 
 void EEGChartView::setVisibleChannels(const QVector<int> &channels) {
@@ -284,6 +344,13 @@ void EEGChartView::setVerticalScale(double scale) {
 
 void EEGChartView::setOffsetScale(double offset) {
     m_offsetScale = qMax(10.0, qMin(500.0, offset));
+    updateChart();
+}
+
+void EEGChartView::setDark(bool dark) {
+    m_dark = dark;
+    m_chart->setTheme(dark ? QChart::ChartThemeDark : QChart::ChartThemeLight);
+    setShowGrid(m_showGrid);
     updateChart();
 }
 
@@ -366,6 +433,9 @@ void EEGChartView::mousePressEvent(QMouseEvent *event) {
         m_isPanning = true;
         m_lastMousePos = event->pos();
         setCursor(Qt::ClosedHandCursor);
+    } else if (event->button() == Qt::LeftButton && event->modifiers() & Qt::AltModifier) {
+        m_isMarking = true;
+        m_markStart = m_markEnd = timeAt(event->pos());
     } else if (event->button() == Qt::RightButton) {
         m_isZooming = true;
         m_lastMousePos = event->pos();
@@ -394,6 +464,9 @@ void EEGChartView::mouseMoveEvent(QMouseEvent *event) {
         m_lastMousePos = event->pos();
         updateChart();
         emit timeRangeChanged(m_startTime, m_duration);
+    } else if (m_isMarking) {
+        m_markEnd = timeAt(event->pos());
+        viewport()->update();
     } else if (m_isZooming) {
         QPoint delta = event->pos() - m_lastMousePos;
         double factor = 1.0 + delta.y() * 0.01;
@@ -411,6 +484,12 @@ void EEGChartView::mouseReleaseEvent(QMouseEvent *event) {
                        (event->button() == Qt::LeftButton && event->modifiers() & Qt::ShiftModifier))) {
         m_isPanning = false;
         setCursor(Qt::ArrowCursor);
+    } else if (m_isMarking && event->button() == Qt::LeftButton) {
+        m_isMarking = false;
+        viewport()->update();
+        double start = qMin(m_markStart, m_markEnd);
+        double end = qMax(m_markStart, m_markEnd);
+        if (end > start) emit segmentMarked(start, end);
     } else if (m_isZooming && event->button() == Qt::RightButton) {
         m_isZooming = false;
         setCursor(Qt::ArrowCursor);

@@ -1,28 +1,44 @@
 when you want to compile the application into a mac app use this in the terminal:
 
 mkdir build && cd build
-cmake .. -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt@5
-make && /opt/homebrew/opt/qt@5/bin/macdeployqt SynapseVisionLab.app && codesign --force --deep --sign - SynapseVisionLab.app
+cmake .. -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=$HOME/svl-venv/bin/python
+make -j8
+/opt/homebrew/opt/qt@5/bin/macdeployqt SynapseVisionLab.app
+codesign --force --deep --sign - SynapseVisionLab.app
+open SynapseVisionLab.app
+
+note: macdeployqt prints two "no file at" errors, for lsl and Python. they can be ignored on this mac
+
+only once on a new mac, before the commands above (from the project folder):
+
+brew install python@3.13 labstreaminglayer/tap/lsl
+/opt/homebrew/opt/python@3.13/bin/python3.13 -m venv ~/svl-venv
+~/svl-venv/bin/pip install -r requirements.txt
 
 ---------------------------------------------------------------------------------
 
 when you want to compile the application into a windows exe (cross-build on the mac with mingw) use this in the terminal:
 
 mkdir build-windows && cd build-windows
-cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-windows-x86_64.cmake
-make
+cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-windows-x86_64.cmake
+make -j8
+cmake --install . --prefix ../SynapseVisionLab-windows
 
-note: the exe still needs the Qt, FFTW and iir DLLs copied next to it before it runs on a windows pc (not set up yet)
+note: the last line puts the exe and the DLLs it needs in the SynapseVisionLab-windows folder. copy that whole folder to the windows pc
 
 ---------------------------------------------------------------------------------
 
-when you want to compile the application on linux (ubuntu 24.04) use this in the terminal:
+when you want to compile the application on linux (ubuntu 24.04) use this in the terminal (from the project folder):
 
-sudo apt install build-essential cmake git qtbase5-dev libqt5charts5-dev libfftw3-dev libeigen3-dev
+sudo apt install build-essential cmake git qtbase5-dev libqt5charts5-dev libfftw3-dev libeigen3-dev python3-dev python3-venv
+python3 -m venv ~/svl-venv && ~/svl-venv/bin/pip install -r requirements.txt
 git clone --depth 1 --branch 1.9.5 https://github.com/berndporr/iir1 && cd iir1
 cmake -B build -DIIR1_BUILD_TESTING=OFF && cmake --build build && sudo cmake --install build && sudo ldconfig && cd ..
+git clone --depth 1 --branch v1.17.7 https://github.com/sccn/liblsl && cd liblsl
+cmake -B build && cmake --build build && sudo cmake --install build && sudo ldconfig && cd ..
 mkdir build && cd build
-cmake .. && make
+cmake .. -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=$HOME/svl-venv/bin/python
+make -j8
 ./SynapseVisionLab
 
 ---------------------------------------------------------------------------------
@@ -46,123 +62,67 @@ run the mac app from terminal command (from the build folder):
 
 ---------------------------------------------------------------------------------
 
-Plans for the app:
+Features of the app:
 
-Suggested order: events and epochs, then more file formats, then automatic artifact cleaning, then guided pipelines. Everything else builds on those.
+Files
+Open: EDF, CSV, BDF, BrainVision, EEGLAB .set, FIF, XDF and BIDS datasets
+Save: EDF+ with events, CSV, FIF, BrainVision, EEGLAB .set, MATLAB .mat, BIDS export
+Recent files list (File menu)
+File browser with preview (Panels > Files)
 
-0. What will make the app lead the field
-Guided one-click pipelines - "clean my data", "ERP from these events", every step explained in plain words
+Chart
+Zoom, pan, scaling, channel selection and dark theme
+Overlay of several channels (View menu)
+Grid spacing, line style and color (View > Grid)
+Channel names, groups, colors and notes (View menu). show one group at a time, for example frontal
+Event markers, and bad segments in red. Alt + drag marks a bad segment
 
-Automatic quality report - Bad channels, % of data rejected, signal quality score
+Events
+Event table where you can add, change and delete events
+Epochs and averages around an event, bad segments are skipped
 
-Time-frequency analysis - ERSP/ITC
+Processing
+Bandpass, notch, gain, offset, normalize, remove DC (Signal Processing panel)
+Resampling, slow drift removal, wavelet denoising, PCA (Processing menu)
+Montages and references: bipolar, average, laplacian, REST, Cz, linked ears, linked mastoids, transverse, circle, your own pairs
 
-Real-time streaming - Live recordings through Lab Streaming Layer (LSL)
+Cleaning (Processing menu)
+Finds and repairs bad channels
+Removes blinks, muscle and heartbeat with ICA and automatic labels
+Repairs short bursts with ASR
+Marks blinks, muscle, electrode pops, clipping and movement on the chart
+Cuts out bad segments or fills them in
+
+Guided processing (Tools menu)
+Pick a goal, every step is explained in plain words, and steps can be saved and loaded
+
+Analysis
+Quality report with a score, bad channels and disturbed time
+Power spectrum, band powers, spectrogram and channel statistics
+Head maps in 2D and 3D
+Response to an event (ERP) and grand average over several recordings
+Rhythms around an event (ERSP / ITC)
+Connectivity: coherence, imaginary coherence, correlation
+Results can be saved as PDF, PNG or CSV
+
+Automation
+Batch processing of a whole folder (Tools menu)
+The same from the terminal without a window: --batch folder --steps "bandpass:1:40,notch:50" (all steps are in README.md)
+Python script editor (Tools menu)
+
+Live
+Records live streams with their markers through Lab Streaming Layer (LSL)
+Impedance panel with values over time (only tested with a simulated amplifier so far)
+
+Window
+Panels you can move, float and hide, and layouts you can save
+Keyboard shortcuts you can change (Help menu)
+Tooltips on every control
+
+note: the windows version has no Python and no live streaming, so it can only open EDF and CSV files and has no cleaning, analysis menu or scripts
+
+---------------------------------------------------------------------------------
+
+Still to do:
 
 AI assistant - Explains results and suggests next steps
-
-1. Advanced File Handling
-Batch processing - Load multiple files at once
-
-Recent files list - Quick access to recently opened files
-
-Import more formats - BDF, BrainVision, EEGLAB .set, FIF, XDF (more important than export)
-
-Export to multiple formats - MAT, EDF+, BrainVision, etc.
-
-2. Event/Marker Support
-Event markers - Display stimulus/response markers on the chart
-
-Event table - List all events with timestamps and types
-
-Event editing - Add, remove, or modify events
-
-Epoch extraction - Extract time-locked epochs around events
-
-3. Advanced Visualization
-
-Topographic maps - 2D/3D scalp topography (requires electrode locations)
-
-PSD plots - Power spectral density visualization
-
-Overlay mode - Overlay multiple channels or conditions
-
-Color customization - User-selectable channel colors
-
-Grid customization - Adjustable grid spacing and appearance
-
-4. Signal Processing Enhancements
-ICA/PCA - Independent/Principal Component Analysis for artifact removal, with automatic labeling of ICA components (eye, muscle, heart, brain, like ICLabel)
-
-Wavelet denoising - Wavelet-based noise reduction
-
-Baseline correction - Remove baseline drift
-
-Resampling - Change sampling rate
-
-Channel interpolation - Repair bad channels
-
-Reference schemes - More montage options (CAR, REST, etc.)
-
-5. Artifact Detection & Removal
-Automatic artifact detection:
-
-Eye blink detection
-
-Muscle artifact detection
-
-Electrode pop detection
-
-Saturation/clipping detection
-
-Automatic artifact cleaning - ASR (Artifact Subspace Reconstruction)
-
-Artifact rejection - Remove or interpolate bad segments
-
-Artifact marking - Visually mark artifacts in the chart
-
-6. Analysis Tools
-ERP analysis - Average across trials, plot grand averages
-
-Connectivity measures - Coherence, correlation between channels
-
-Export statistics - CSV export of all measurements
-
-7. Scripting/ Automation
-Python scripting - Simple script editor for batch processing (Python, like MNE users already use)
-
-Pipeline saving - Save and load processing pipelines
-
-Command-line interface - Headless processing for automation
-
-8. User Interface Improvements
-Dockable windows - Fully customizable workspace
-
-Workspace layouts - Save/load UI arrangements
-
-Dark/light themes - Multiple color themes
-
-Keyboard shortcuts - Comprehensive shortcut system
-
-Tooltips - Helpful hints for all controls
-
-Progress indicators - Better feedback for long operations
-
-9. Data Management
-Channel grouping - Group channels by region (frontal, central, etc.)
-
-Channel renaming - User-defined channel labels
-
-Channel notes/annotations - Add notes to channels
-
-Data browser - Browse and preview multiple files
-
-10. Clinical/Research Features
-Clinical reports - Generate PDF reports with findings
-
-Compliance with standards - EDF+ compliance, BIDS format support
-
-Montage templates - Predefined montages for common setups (10-20 system)
-
-Later:
-Impedance monitoring - Track electrode impedance over time (needs live amplifier hardware, which the app doesn't connect to yet)

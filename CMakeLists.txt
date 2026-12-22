@@ -22,6 +22,7 @@ find_package(Qt5 REQUIRED COMPONENTS Widgets Charts PrintSupport)
 add_executable(SynapseVisionLab
     src/main.cpp
     src/MainWindow/MainWindow.cpp
+    src/MainWindow/MainWindowMenus.cpp
     src/Visualization/EEGChartView.cpp
     src/Visualization/qcustomplot.cpp
     src/DataModels/EEGData.cpp
@@ -29,6 +30,17 @@ add_executable(SynapseVisionLab
     src/NotchPreviewDialog/NotchPreviewDialog.cpp 
     src/EventTable/EventTable.cpp
     src/EpochDialog/EpochDialog.cpp
+    src/Core/PythonBridge.cpp
+    src/AnalysisDialog/AnalysisDialog.cpp
+    src/GuidedDialog/GuidedDialog.cpp
+    src/Live/LslStream.cpp
+    src/Impedance/ImpedancePanel.cpp
+    src/ChannelDialog/ChannelDialog.cpp
+    src/FileBrowser/FileBrowser.cpp
+    src/GridDialog/GridDialog.cpp
+    src/ScriptDialog/ScriptDialog.cpp
+    src/ShortcutsDialog/ShortcutsDialog.cpp
+    src/Python/svl_tools.qrc
 )
 
 # Force moc to use macOS version
@@ -115,6 +127,40 @@ elseif(WIN32 OR MINGW)
     target_link_libraries(SynapseVisionLab ${FFTW_LIBRARY})
 else()
     target_link_libraries(SynapseVisionLab fftw3)
+endif()
+
+option(SVL_PYTHON "Embed Python and MNE" ON)
+if(SVL_PYTHON AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 COMPONENTS Interpreter Development.Embed)
+    if(Python3_FOUND)
+        execute_process(
+            COMMAND ${Python3_EXECUTABLE} -m pybind11 --cmakedir
+            OUTPUT_VARIABLE pybind11_DIR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        execute_process(
+            COMMAND ${Python3_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_path('purelib'))"
+            OUTPUT_VARIABLE SVL_PY_SITE OUTPUT_STRIP_TRAILING_WHITESPACE)
+        find_package(pybind11 CONFIG)
+    endif()
+    if(pybind11_FOUND)
+        target_link_libraries(SynapseVisionLab pybind11::embed)
+        target_compile_definitions(SynapseVisionLab PRIVATE SVL_PYTHON SVL_PY_SITE="${SVL_PY_SITE}")
+    else()
+        message(WARNING "Python/pybind11 not found - building without MNE")
+    endif()
+endif()
+
+find_path(LSL_INCLUDE_DIR NAMES lsl_cpp.h)
+find_library(LSL_LIBRARY NAMES lsl)
+if(LSL_INCLUDE_DIR AND LSL_LIBRARY)
+    target_include_directories(SynapseVisionLab PRIVATE ${LSL_INCLUDE_DIR})
+    target_link_libraries(SynapseVisionLab ${LSL_LIBRARY})
+    target_compile_definitions(SynapseVisionLab PRIVATE SVL_LSL)
+else()
+    message(WARNING "liblsl not found - building without live streaming")
+endif()
+
+if(WIN32)
+    include(cmake/package-windows.cmake)
 endif()
 
 if(APPLE)

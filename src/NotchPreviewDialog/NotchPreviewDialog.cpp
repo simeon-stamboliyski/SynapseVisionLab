@@ -5,8 +5,7 @@
 
 NotchPreviewDialog::NotchPreviewDialog(EEGData *originalData, EEGData *filteredData, 
                                        double notchFreq, QWidget *parent)
-    : QDialog(parent), m_originalData(originalData), m_filteredData(filteredData), 
-      m_notchFreq(notchFreq) {
+    : QDialog(parent), m_originalData(originalData) {
     
     setWindowTitle("Notch Filter Preview");
     setMinimumSize(1200, 600);
@@ -55,6 +54,9 @@ NotchPreviewDialog::NotchPreviewDialog(EEGData *originalData, EEGData *filteredD
     QPushButton *saveAsBtn = new QPushButton("Save As New File");
     QPushButton *cancelBtn = new QPushButton("Cancel");
     
+    overwriteBtn->setToolTip("Uses the filtered signal in the app. The file changes when you save");
+    saveAsBtn->setToolTip("Saves the filtered signal to another file");
+    cancelBtn->setToolTip("Closes without filtering");
     connect(overwriteBtn, &QPushButton::clicked, this, &NotchPreviewDialog::onOverwrite);
     connect(saveAsBtn, &QPushButton::clicked, this, &NotchPreviewDialog::onSaveAs);
     connect(cancelBtn, &QPushButton::clicked, this, &NotchPreviewDialog::onCancel);

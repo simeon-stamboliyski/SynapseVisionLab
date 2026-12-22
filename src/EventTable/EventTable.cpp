@@ -16,6 +16,9 @@ EventTable::EventTable(EEGData *data, QWidget *parent) : QWidget(parent), m_data
 
     QPushButton *addButton = new QPushButton("Add");
     QPushButton *deleteButton = new QPushButton("Delete");
+    m_table->setToolTip("Click an event to go to it. Double-click a cell to change it");
+    addButton->setToolTip("Adds an event at the start of the visible part");
+    deleteButton->setToolTip("Deletes the selected event");
     QHBoxLayout *buttons = new QHBoxLayout;
     buttons->addWidget(addButton);
     buttons->addWidget(deleteButton);
@@ -25,7 +28,6 @@ EventTable::EventTable(EEGData *data, QWidget *parent) : QWidget(parent), m_data
     layout->addLayout(buttons);
 
     connect(m_data, &EEGData::dataChanged, this, &EventTable::refresh);
-    // queued so the table is not rebuilt while a cell is still being edited
     connect(m_data, &EEGData::eventsChanged, this, &EventTable::refresh, Qt::QueuedConnection);
     connect(m_table, &QTableWidget::cellChanged, this, &EventTable::onCellChanged);
     connect(m_table, &QTableWidget::cellClicked, this, [this](int row) {
